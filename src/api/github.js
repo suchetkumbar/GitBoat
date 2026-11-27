@@ -151,14 +151,23 @@ export function fetchUserRepos(username) {
 }
 
 /**
- * Public commit count via the commit search API. Returns null when unavailable
+ * Commit-search query: commits authored by the user in repositories they own.
+ * Scoping to `user:` matters — an unscoped `author:` search counts the same commit
+ * once per fork that contains it (e.g. ~488M for torvalds instead of ~32k).
+ */
+export function buildCommitQuery(username) {
+  return `author:${username} user:${username}`;
+}
+
+/**
+ * Commit count via the commit search API. Returns null when unavailable
  * (search has its own, stricter rate limit), so callers can fall back to an estimate.
  */
 export async function fetchCommitCount(username) {
   try {
-    return await cached('commits', username, async () => {
+    return await cached('owncommits', username, async () => {
       const data = await fetchFromGitHub(
-        `/search/commits?q=${encodeURIComponent(`author:${username}`)}&per_page=1`
+        `/search/commits?q=${encodeURIComponent(buildCommitQuery(username))}&per_page=1`
       );
       return typeof data.total_count === 'number' ? data.total_count : null;
     });

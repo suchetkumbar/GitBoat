@@ -39,29 +39,66 @@ const CONFIG = {
     lookAt: new THREE.Vector3(0, 0, 0),
     profilePosition: new THREE.Vector3(6, 5, 10),
     profileTarget: new THREE.Vector3(0, 0.8, 0),
+    // Compare: wide, elevated shot of two boats in echelon. The target is nudged
+    // right so the pair sits left of centre, clear of the stats card.
+    comparePosition: new THREE.Vector3(3, 13, 30),
+    compareTarget: new THREE.Vector3(3.5, 0.5, 0),
+    // Portrait screens: the horizontal view is too narrow for two boats side by side,
+    // so pull back and aim low so the pair sits in the top half, above the stats sheet.
+    comparePortraitPosition: new THREE.Vector3(0, 34, 52),
+    comparePortraitTarget: new THREE.Vector3(0, -9, 0),
   },
   sun: {
     direction: new THREE.Vector3(0.5, 0.4, 0.3),
-    color: 0xfff4e6,
-    intensity: 1.5,
   },
-  colors: {
-    deep: new THREE.Color(0x030810),
-    surface: new THREE.Color(0x0a4a6e),
-    foam: new THREE.Color(0xc8e6f0),
-    sky: new THREE.Color(0x0d1b2a),
-    fog: new THREE.Color(0x070d17),
-    ambient: new THREE.Color(0x1a3050),
+  foam: new THREE.Color(0xc8e6f0),
+};
+
+// ── Day / night themes: every colour, light and exposure value the toggle animates ──
+export const THEMES = {
+  day: {
+    skyMix: 0, // 0 = day palette in the sky shader, 1 = night palette
+    exposure: 0.95,
+    oceanDeep: 0x0a3550,
+    oceanSurface: 0x1b7a9e,
+    oceanSkyReflect: 0x8fb8d6,
+    oceanFade: 0x6f97b3, // distant water blends into the hazy horizon
+    fog: 0x9ec3d9,
+    hemiSky: 0xbfdcf0,
+    hemiGround: 0x1b4d6b,
+    hemiIntensity: 1.0,
+    sunColor: 0xfff4e6,
+    sunIntensity: 2.2,
+    ambientIntensity: 0.35,
+    cloudColor: 0x9aa3ad,
+  },
+  night: {
+    skyMix: 1,
+    exposure: 0.8,
+    oceanDeep: 0x010308,
+    oceanSurface: 0x042035,
+    oceanSkyReflect: 0x0d1b2a,
+    oceanFade: 0x01020a,
+    fog: 0x02050a,
+    hemiSky: 0x0d1b2a,
+    hemiGround: 0x030810,
+    hemiIntensity: 0.1,
+    sunColor: 0xb0d0ff,
+    sunIntensity: 0.3,
+    ambientIntensity: 0.15,
+    cloudColor: 0x26334d,
   },
 };
+const INITIAL_THEME = THEMES.day;
 
 let scene, camera, renderer, controls;
 let oceanMaterial;
 let particles;
 let clock;
 let onUpdateCallbacks = [];
-let hemiLight, sunLight, skyMat;
+let hemiLight, sunLight, ambientLight, skyMat;
 let reducedMotion = false;
+let cameraMode = 'landing'; // landing | single | compare
 
 // ── Public API ──
 
@@ -83,11 +120,11 @@ export function initOceanScene(canvas, options = {}) {
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // Cap for performance
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.8;
+  renderer.toneMappingExposure = INITIAL_THEME.exposure;
 
   // Scene
   scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(CONFIG.colors.fog.clone(), 0.012);
+  scene.fog = new THREE.FogExp2(new THREE.Color(INITIAL_THEME.fog), 0.012);
 
   // Camera
   camera = new THREE.PerspectiveCamera(
@@ -121,6 +158,7 @@ export function initOceanScene(canvas, options = {}) {
   createOcean();
   createSkyDome();
   particles = createParticles(scene);
+  particles.clouds.children.forEach((c) => c.material.color.set(INITIAL_THEME.cloudColor));
 
   // Resize handler
   window.addEventListener('resize', handleResize);
@@ -168,15 +206,26 @@ function moveCamera(position, target, duration) {
 /**
  * Camera for profile view: closer, angled, focused on the boat
  */
-export function setCameraForProfile() {
-  if (controls) controls.autoRotateSpeed = 0.15;
-  moveCamera(CONFIG.camera.profilePosition, CONFIG.camera.profileTarget, 2.5);
+export function setCameraForProfile(mode = 'single', duration = 2.5) {
+  cameraMode = mode;
+  if (controls) controls.autoRotateSpeed = mode === 'compare' ? 0.08 : 0.15;
+  if (mode === 'compare') {
+    const portrait = camera && camera.aspect < 1;
+    moveCamera(
+      portrait ? CONFIG.camera.comparePortraitPosition : CONFIG.camera.comparePosition,
+      portrait ? CONFIG.camera.comparePortraitTarget : CONFIG.camera.compareTarget,
+      duration
+    );
+  } else {
+    moveCamera(CONFIG.camera.profilePosition, CONFIG.camera.profileTarget, duration);
+  }
 }
 
 /**
  * Camera for landing view: back to the wide establishing shot
  */
 export function setCameraForLanding() {
+  cameraMode = 'landing';
   if (controls) controls.autoRotateSpeed = 0.3;
   moveCamera(CONFIG.camera.position, CONFIG.camera.lookAt, 2.0);
 }
@@ -196,13 +245,14 @@ export function offRenderUpdate(callback) {
 }
 
 /**
- * Toggle Night/Day Mode
- * Adjusts lighting, sky color, and fog density to simulate moonlit ocean
+ * Toggle Night/Day Mode: animates every themed value to the target theme
  */
 export function toggleNightMode(isNight) {
   if (!scene) return;
+  const theme = isNight ? THEMES.night : THEMES.day;
 
   const duration = reducedMotion ? 0 : 2.0;
+  // overwrite:'auto' means a fast re-toggle smoothly retargets instead of fighting
   const tween = (target, vars) =>
     gsap.to(target, { ...vars, duration, ease: 'power2.inOut', overwrite: 'auto' });
   const tweenColor = (color, hex) => {
@@ -210,18 +260,23 @@ export function toggleNightMode(isNight) {
     tween(color, { r: c.r, g: c.g, b: c.b });
   };
 
-  // overwrite:'auto' means a fast re-toggle smoothly retargets instead of fighting
-  if (oceanMaterial) {
-    tweenColor(oceanMaterial.uniforms.uDeepColor.value, isNight ? 0x010308 : CONFIG.colors.deep);
-    tweenColor(oceanMaterial.uniforms.uSurfaceColor.value, isNight ? 0x042035 : CONFIG.colors.surface);
-  }
-  if (skyMat) tween(skyMat.uniforms.uNightMode, { value: isNight ? 1 : 0 });
-  if (scene.fog) tweenColor(scene.fog.color, isNight ? 0x02050a : CONFIG.colors.fog);
-  if (hemiLight) tween(hemiLight, { intensity: isNight ? 0.1 : 0.4 });
-  if (sunLight) {
-    tween(sunLight, { intensity: isNight ? 0.3 : CONFIG.sun.intensity });
-    tweenColor(sunLight.color, isNight ? 0xb0d0ff : CONFIG.sun.color);
-  }
+  tween(renderer, { toneMappingExposure: theme.exposure });
+  tween(skyMat.uniforms.uNightMode, { value: theme.skyMix });
+
+  const u = oceanMaterial.uniforms;
+  tweenColor(u.uDeepColor.value, theme.oceanDeep);
+  tweenColor(u.uSurfaceColor.value, theme.oceanSurface);
+  tweenColor(u.uSkyColor.value, theme.oceanSkyReflect);
+  tweenColor(u.uFadeColor.value, theme.oceanFade);
+
+  tweenColor(scene.fog.color, theme.fog);
+  tweenColor(hemiLight.color, theme.hemiSky);
+  tweenColor(hemiLight.groundColor, theme.hemiGround);
+  tween(hemiLight, { intensity: theme.hemiIntensity });
+  tweenColor(sunLight.color, theme.sunColor);
+  tween(sunLight, { intensity: theme.sunIntensity });
+  tween(ambientLight, { intensity: theme.ambientIntensity });
+  particles.clouds.children.forEach((c) => tweenColor(c.material.color, theme.cloudColor));
 }
 
 // ── Private Functions ──
@@ -229,22 +284,22 @@ export function toggleNightMode(isNight) {
 function createLighting() {
   // Hemisphere light (sky + ground bounce)
   hemiLight = new THREE.HemisphereLight(
-    CONFIG.colors.sky,
-    CONFIG.colors.deep,
-    0.4
+    INITIAL_THEME.hemiSky,
+    INITIAL_THEME.hemiGround,
+    INITIAL_THEME.hemiIntensity
   );
   scene.add(hemiLight);
 
   // Directional sun light
   sunLight = new THREE.DirectionalLight(
-    CONFIG.sun.color,
-    CONFIG.sun.intensity
+    INITIAL_THEME.sunColor,
+    INITIAL_THEME.sunIntensity
   );
   sunLight.position.copy(CONFIG.sun.direction).multiplyScalar(50);
   scene.add(sunLight);
 
   // Ambient fill
-  const ambientLight = new THREE.AmbientLight(CONFIG.colors.ambient, 0.2);
+  ambientLight = new THREE.AmbientLight(0x1a3050, INITIAL_THEME.ambientIntensity);
   scene.add(ambientLight);
 }
 
@@ -266,11 +321,12 @@ function createOcean() {
       uWaves: { value: WAVES.map((w) => new THREE.Vector4(w.steepness, w.wavelength, w.dir[0], w.dir[1])) },
       uWaveSpeeds: { value: WAVES.map((w) => w.speed) },
       uSunDirection: { value: CONFIG.sun.direction },
-      // Cloned: these get tweened by night mode and CONFIG must stay the day target
-      uDeepColor: { value: CONFIG.colors.deep.clone() },
-      uSurfaceColor: { value: CONFIG.colors.surface.clone() },
-      uFoamColor: { value: CONFIG.colors.foam },
-      uSkyColor: { value: CONFIG.colors.sky },
+      // Fresh Color objects: night mode tweens these in place, THEMES stays untouched
+      uDeepColor: { value: new THREE.Color(INITIAL_THEME.oceanDeep) },
+      uSurfaceColor: { value: new THREE.Color(INITIAL_THEME.oceanSurface) },
+      uSkyColor: { value: new THREE.Color(INITIAL_THEME.oceanSkyReflect) },
+      uFadeColor: { value: new THREE.Color(INITIAL_THEME.oceanFade) },
+      uFoamColor: { value: CONFIG.foam },
     },
     // Opaque + front-face only: camera can't go below the surface (maxPolarAngle)
     side: THREE.FrontSide,
@@ -284,7 +340,7 @@ function createSkyDome() {
   const skyGeo = new THREE.SphereGeometry(90, 32, 32);
   skyMat = new THREE.ShaderMaterial({
     uniforms: {
-      uNightMode: { value: 0.0 }
+      uNightMode: { value: INITIAL_THEME.skyMix }
     },
     vertexShader: `
       varying vec3 vWorldPosition;
@@ -301,9 +357,10 @@ function createSkyDome() {
         float height = normalize(vWorldPosition).y;
         
         // Day/Evening
-        vec3 bottomColorDay = vec3(0.04, 0.08, 0.14);
-        vec3 topColorDay = vec3(0.01, 0.02, 0.06);
-        vec3 horizonGlowDay = vec3(0.08, 0.15, 0.25);
+        // Day: clear blue zenith fading to a pale, hazy horizon
+        vec3 bottomColorDay = vec3(0.62, 0.76, 0.86);
+        vec3 topColorDay = vec3(0.14, 0.36, 0.68);
+        vec3 horizonGlowDay = vec3(0.40, 0.38, 0.32);
         
         // Night
         vec3 bottomColorNight = vec3(0.0, 0.02, 0.05);
@@ -325,7 +382,7 @@ function createSkyDome() {
         // Subtle stars (brighter at night)
         float starNoise = fract(sin(dot(normalize(vWorldPosition.xz) * 300.0, vec2(12.9898, 78.233))) * 43758.5453);
         if (starNoise > 0.997 && height > 0.15) {
-          float starIntensity = mix(300.0, 1000.0, uNightMode);
+          float starIntensity = mix(0.0, 1000.0, uNightMode); // no stars by day
           color += vec3(0.6, 0.7, 0.8) * (starNoise - 0.997) * starIntensity * smoothstep(0.15, 0.5, height);
         }
         
@@ -342,9 +399,14 @@ function createSkyDome() {
 
 function handleResize() {
   if (!camera || !renderer) return;
+  const wasPortrait = camera.aspect < 1;
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  // Rotating a phone in compare mode: switch to the framing that fits both boats
+  if (cameraMode === 'compare' && wasPortrait !== camera.aspect < 1) {
+    setCameraForProfile('compare', 1.0);
+  }
 }
 
 function animate() {

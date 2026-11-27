@@ -63,3 +63,10 @@ describe('calculateBoatStats', () => {
     expect(stats.totalCommits).toBe(0);
   });
 });
+
+describe('buildCommitQuery', () => {
+  it("scopes commit search to the user's own repos (avoids fork duplicates)", async () => {
+    const { buildCommitQuery } = await import('../src/api/github.js');
+    expect(buildCommitQuery('torvalds')).toBe('author:torvalds user:torvalds');
+  });
+});

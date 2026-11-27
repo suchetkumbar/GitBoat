@@ -19,13 +19,14 @@ Built with [Three.js](https://threejs.org/), [GSAP](https://gsap.com/) and [Vite
 
 The same username always produces the same boat: random placement is seeded from the login.
 
-**About the commit count:** it comes from GitHub's commit search (`author:<user>`), which counts public commits GitHub has indexed. That search has a stricter rate limit; when it is unavailable, GitBoat falls back to an estimate from repository size and labels it **Commits (est.)**.
+**About the commit count:** it comes from GitHub's commit search, scoped to commits the user authored **in repositories they own** (`author:<user> user:<user>`). An unscoped `author:` search counts the same commit once per fork that contains it, which inflates popular projects by orders of magnitude. The trade-off: commits to other people's or organisations' repositories aren't counted. That search has a stricter rate limit; when it is unavailable, GitBoat falls back to an estimate from repository size and labels it **Commits (est.)**.
 
 ## Features
 
+- **Compare mode:** pit two sailors head-to-head (`/?user=octocat&vs=torvalds`), with boats side by side, name tags, and a stat-by-stat verdict
 - Shareable links: `/?user=octocat` opens that boat directly; browser Back/Forward work
 - Hover or keyboard-focus a stat to highlight the matching part of the boat
-- Night mode, ambient ocean audio, and a PNG snapshot with a name/stats caption
+- Day and night themes, ambient ocean audio, and a PNG snapshot with a name/stats caption
 - Respects `prefers-reduced-motion`
 
 ## Running locally
@@ -48,13 +49,14 @@ The build uses relative asset paths (`base: './'`), so it works under the Pages 
 
 ## Rate limits
 
-Unauthenticated requests are limited to about 60 per hour per IP (one search uses 3–7). If you hit the limit, open **"Hitting rate limits? Add a GitHub token"** on the landing page and paste a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) with **no permissions** (public data only). The token is stored only in your browser's `localStorage` and sent only to `api.github.com`.
+Unauthenticated requests are limited to about 60 per hour per IP (one search uses 3–7; a comparison twice that). If you hit the limit, open **"Hitting rate limits? Add a GitHub token"** on the landing page and paste a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) with **no permissions** (public data only). The token is stored only in your browser's `localStorage` and sent only to `api.github.com`.
 
 ## Project layout
 
 ```
 src/
-  main.js               App state machine, UI, URL routing, snapshot
+  main.js               App state machine, UI, URL routing, compare mode, snapshot
+  compare.js            Stat definitions and head-to-head scoring (unit tested)
   api/github.js         GitHub fetching, caching, stats calculation
   boat/BoatBuilder.js   Stats → 3D geometry (pure mapping functions are unit tested)
   boat/BoatAnimator.js  Buoyancy, sails, flag, wake, entrance/exit, highlights

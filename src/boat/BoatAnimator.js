@@ -84,26 +84,26 @@ export function updateBoatAnimation(boat, time) {
 /**
  * Entrance — boat sails in from the horizon
  */
-export function playEntranceAnimation(boat, { reducedMotion = false } = {}) {
+export function playEntranceAnimation(boat, { reducedMotion = false, target = { x: 0, z: 0 } } = {}) {
   gsap.killTweensOf([boat.position, boat.scale, boat.rotation, boat.userData]);
   boat.visible = true;
 
   if (reducedMotion) {
-    boat.position.set(0, 0, 0);
+    boat.position.set(target.x, 0, target.z);
     boat.rotation.set(0, 0, 0);
     boat.scale.set(1, 1, 1);
     boat.userData.sinkOffset = 0;
     return gsap.timeline();
   }
 
-  boat.position.set(15, 0, 5);
+  boat.position.set(target.x + 15, 0, target.z + 5);
   boat.rotation.y = -Math.PI * 0.15;
   boat.scale.set(0.01, 0.01, 0.01);
   boat.userData.sinkOffset = -2;
 
   const tl = gsap.timeline({ defaults: { ease: 'power2.out' } });
   tl.to(boat.scale, { x: 1, y: 1, z: 1, duration: 1.5, ease: 'back.out(1.2)' });
-  tl.to(boat.position, { x: 0, z: 0, duration: 2.5, ease: 'power3.out' }, '-=1.2');
+  tl.to(boat.position, { x: target.x, z: target.z, duration: 2.5, ease: 'power3.out' }, '-=1.2');
   tl.to(boat.userData, { sinkOffset: 0, duration: 1.0 }, '-=2.0');
   tl.to(boat.rotation, { y: 0, duration: 2.0 }, '-=2.0');
 
@@ -122,7 +122,7 @@ export function playExitAnimation(boat, { reducedMotion = false, onDone } = {}) 
   }
 
   const tl = gsap.timeline({ defaults: { ease: 'power2.in' } });
-  tl.to(boat.position, { x: -15, z: -5, duration: 2.0 });
+  tl.to(boat.position, { x: boat.position.x - 15, z: boat.position.z - 5, duration: 2.0 });
   tl.to(boat.scale, { x: 0.01, y: 0.01, z: 0.01, duration: 1.5 }, '-=1.5');
   tl.to(boat.rotation, { y: Math.PI * 0.2, duration: 1.5 }, '-=1.5');
   tl.call(() => {

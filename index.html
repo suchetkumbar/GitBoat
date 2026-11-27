@@ -35,6 +35,9 @@
   <body>
     <!-- 3D Canvas (fills viewport, behind everything) -->
     <canvas id="ocean-canvas" role="img" aria-label="Animated 3D ocean"></canvas>
+
+    <!-- Name tags that float above each boat in compare mode -->
+    <div id="boat-labels" class="boat-labels" aria-hidden="true"></div>
     
     <!-- UI Overlay -->
     <div id="app">
@@ -62,9 +65,25 @@
                 required
               />
             </div>
+            <div class="search-input-wrapper compare-input-wrapper" id="compare-wrapper" hidden>
+              <span class="vs-badge" aria-hidden="true">VS</span>
+              <input
+                type="text"
+                id="compare-input"
+                class="search-input"
+                placeholder="Rival GitHub username..."
+                aria-label="Second GitHub username to compare against"
+                autocapitalize="off"
+                spellcheck="false"
+                maxlength="39"
+              />
+            </div>
             <button type="submit" id="set-sail-btn" class="btn-sail">
-              <span class="btn-text">Set Sail ⛵</span>
+              <span class="btn-text" id="set-sail-text">Set Sail ⛵</span>
               <span class="btn-wave"></span>
+            </button>
+            <button type="button" id="compare-toggle" class="link-btn" aria-expanded="false" aria-controls="compare-wrapper">
+              ⚔ Compare with another sailor
             </button>
           </form>
 
@@ -109,16 +128,24 @@
               <path d="M19 12H5M12 19l-7-7 7-7" />
             </svg>
           </button>
-          <div class="profile-header">
-            <div class="avatar-ring">
-              <img id="profile-avatar" class="avatar" src="" alt="User avatar" />
+          <div id="single-view" class="card-view">
+            <div class="profile-header">
+              <div class="avatar-ring">
+                <img id="profile-avatar" class="avatar" alt="User avatar" />
+              </div>
+              <div class="profile-info">
+                <h2 id="profile-name" class="profile-name"></h2>
+                <p id="profile-bio" class="profile-bio"></p>
+              </div>
             </div>
-            <div class="profile-info">
-              <h2 id="profile-name" class="profile-name"></h2>
-              <p id="profile-bio" class="profile-bio"></p>
-            </div>
+            <div class="stats-grid" id="stats-grid"></div>
           </div>
-          <div class="stats-grid" id="stats-grid"></div>
+
+          <div id="compare-view" class="card-view" hidden>
+            <div class="compare-header" id="compare-header"></div>
+            <div class="compare-table" id="compare-table" role="table" aria-label="Head-to-head stats"></div>
+            <p class="compare-verdict" id="compare-verdict" aria-live="polite"></p>
+          </div>
           <div class="legend-toggle">
             <button id="legend-btn" class="legend-btn" aria-expanded="false" aria-controls="legend-panel">View Boat Legend ▾</button>
           </div>

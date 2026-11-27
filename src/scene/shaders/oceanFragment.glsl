@@ -9,6 +9,7 @@ uniform vec3 uDeepColor;     // Deep ocean color
 uniform vec3 uSurfaceColor;  // Surface/shallow color
 uniform vec3 uFoamColor;     // Foam/whitecap color
 uniform vec3 uSkyColor;      // Sky reflection color
+uniform vec3 uFadeColor;     // Colour distant water fades into (matches the horizon)
 
 varying vec2 vUv;
 varying float vElevation;
@@ -91,7 +92,7 @@ void main() {
   // --- Distance fade ---
   float dist = length(vWorldPosition.xz) / 60.0;
   float distFade = smoothstep(0.3, 1.0, dist);
-  waterColor = mix(waterColor, uDeepColor * 0.5, distFade * 0.4);
+  waterColor = mix(waterColor, uFadeColor, distFade * 0.4);
 
   // --- Final output ---
   gl_FragColor = vec4(waterColor, 1.0);

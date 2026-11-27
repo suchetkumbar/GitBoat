@@ -790,6 +790,247 @@ body {
   }
 }
 
+/* --- Landing legibility over the bright day sky --- */
+.shimmer-text {
+  filter: drop-shadow(0 2px 14px rgba(5, 15, 30, 0.45)) drop-shadow(0 0 40px rgba(0, 212, 255, 0.15));
+}
+
+.subtitle,
+.link-btn,
+.token-panel summary {
+  text-shadow: 0 1px 10px rgba(5, 10, 20, 0.75);
+}
+
+/* --- Card views (single profile / compare) --- */
+.card-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.card-view[hidden] {
+  display: none;
+}
+
+/* --- Compare toggle & second input --- */
+.link-btn {
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  color: var(--mist-grey);
+  background: none;
+  border: none;
+  cursor: pointer;
+  letter-spacing: 0.03em;
+  transition: color var(--duration-fast);
+}
+
+.link-btn:hover,
+.link-btn[aria-expanded='true'] {
+  color: var(--glow-amber);
+}
+
+.compare-input-wrapper[hidden] {
+  display: none;
+}
+
+.compare-input-wrapper .search-input:focus {
+  border-color: var(--glow-amber);
+  box-shadow: 0 0 0 3px rgba(255, 179, 71, 0.15), 0 0 30px rgba(255, 179, 71, 0.08);
+}
+
+.vs-badge {
+  position: absolute;
+  left: var(--space-lg);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
+  font-family: var(--font-display);
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--glow-amber);
+  pointer-events: none;
+}
+
+/* --- Compare card --- */
+.profile-card--compare {
+  width: 400px;
+}
+
+@media (max-width: 768px) {
+  .profile-card--compare {
+    width: 100%;
+  }
+
+  .compare-row {
+    padding: var(--space-xs) var(--space-sm);
+  }
+}
+
+.compare-header {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: var(--space-sm);
+  padding-top: var(--space-sm);
+  text-align: center;
+}
+
+.compare-sailor {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.compare-avatar {
+  width: 52px;
+  height: 52px;
+  border-radius: var(--radius-full);
+  border: 3px solid var(--side-color);
+  margin-bottom: var(--space-xs);
+  object-fit: cover;
+}
+
+.compare-sailor--a { --side-color: var(--glow-cyan); }
+.compare-sailor--b { --side-color: var(--glow-amber); }
+
+.compare-name {
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compare-login {
+  font-size: 0.75rem;
+  color: var(--side-color);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compare-vs {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: 1.1rem;
+  color: var(--mist-grey);
+}
+
+.compare-table {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.compare-row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: var(--radius-md);
+  transition: all var(--duration-fast);
+}
+
+.compare-row[data-part]:hover,
+.compare-row[data-part]:focus-visible {
+  background: rgba(0, 212, 255, 0.06);
+  border-color: rgba(0, 212, 255, 0.15);
+}
+
+.compare-label {
+  font-size: 0.7rem;
+  color: var(--mist-grey);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.compare-value {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--foam-white);
+  opacity: 0.55;
+}
+
+.compare-value--a { text-align: left; }
+.compare-value--b { text-align: right; }
+
+.compare-row--static .compare-value {
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  font-weight: 500;
+  opacity: 0.85;
+}
+
+.compare-value.win {
+  opacity: 1;
+}
+
+.compare-value--a.win { color: var(--glow-cyan); }
+.compare-value--b.win { color: var(--glow-amber); }
+
+.compare-value.win::after {
+  content: ' ▲';
+  font-size: 0.6em;
+  vertical-align: middle;
+}
+
+.compare-verdict {
+  text-align: center;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  color: var(--foam-white);
+}
+
+/* --- Floating boat name tags (compare mode) --- */
+.boat-labels {
+  position: fixed;
+  inset: 0;
+  z-index: 5; /* above the canvas, below UI screens */
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--duration-slow) var(--ease-out);
+}
+
+.boat-labels.visible {
+  opacity: 1;
+}
+
+.boat-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 4px 12px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  white-space: nowrap;
+  border-radius: 999px;
+  background: rgba(10, 14, 23, 0.75);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  will-change: transform;
+}
+
+.boat-label--a {
+  color: var(--glow-cyan);
+  border: 1px solid var(--glow-cyan);
+}
+
+.boat-label--b {
+  color: var(--glow-amber);
+  border: 1px solid var(--glow-amber);
+}
+
 /* --- Token Panel --- */
 .token-panel {
   margin-top: var(--space-xl);
