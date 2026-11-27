@@ -1,397 +1,290 @@
 /* ============================================
    GitBoat — Boat Animator
-   Wave sync, sail billow, lantern flicker, 
-   entrance animation
+   Wave sync, sail billow, lantern flicker,
+   entrance/exit animation, wake, highlights
    ============================================ */
 
 import * as THREE from 'three';
 import gsap from 'gsap';
 import { getWaveHeightAt } from '../scene/OceanScene.js';
 
+// Scratch objects reused every frame (no per-frame allocation)
+const _worldPos = new THREE.Vector3();
+const _stern = new THREE.Vector3();
+
+function rippleSail(sail, time, phase, speed, freq) {
+  const positions = sail.geometry.attributes.position;
+  const original = sail.userData.originalPositions;
+  for (let v = 0; v < positions.count; v++) {
+    const x = original[v * 3];
+    positions.setZ(v, original[v * 3 + 2] + Math.sin(time * speed + x * freq + phase) * 0.02);
+  }
+  positions.needsUpdate = true;
+}
+
+function applyWaveMotion(object, x, z, time, baseY = 0, offsetY = 0) {
+  object.position.y = getWaveHeightAt(x, z, time) - baseY + offsetY;
+  const left = getWaveHeightAt(x, z - 0.5, time);
+  const right = getWaveHeightAt(x, z + 0.5, time);
+  const front = getWaveHeightAt(x + 0.5, z, time);
+  const back = getWaveHeightAt(x - 0.5, z, time);
+  object.rotation.z = (left - right) * 0.3;
+  object.rotation.x = (back - front) * 0.2;
+}
+
 /**
  * Animate the boat every frame (called from render loop)
- * @param {THREE.Group} boat - The boat group from BoatBuilder
- * @param {number} time - Elapsed time from clock
  */
 export function updateBoatAnimation(boat, time) {
   if (!boat || !boat.visible) return;
+  const { parts, lanternLights, normalized } = boat.userData;
 
-  // ── Wave-Synchronized Bobbing ──
-  const waveY = getWaveHeightAt(boat.position.x, boat.position.z, time);
-  boat.position.y = waveY;
+  // sinkOffset is tweened by entrance (−2 → 0) so the boat rises smoothly onto the waves
+  applyWaveMotion(boat, boat.position.x, boat.position.z, time, 0, boat.userData.sinkOffset || 0);
+  const boatY = boat.position.y;
 
-  // Roll (tilt side-to-side) synced to wave slope
-  const waveYLeft = getWaveHeightAt(boat.position.x, boat.position.z - 0.5, time);
-  const waveYRight = getWaveHeightAt(boat.position.x, boat.position.z + 0.5, time);
-  boat.rotation.z = (waveYLeft - waveYRight) * 0.3;
+  // Sails
+  parts.sails.children.forEach((sail, index) => rippleSail(sail, time, index * 1.5, 2.5, 4));
 
-  // Pitch (tilt front-to-back) synced to wave slope
-  const waveYFront = getWaveHeightAt(boat.position.x + 0.5, boat.position.z, time);
-  const waveYBack = getWaveHeightAt(boat.position.x - 0.5, boat.position.z, time);
-  boat.rotation.x = (waveYBack - waveYFront) * 0.2;
+  // Flag flutter: grows with distance from the hoist (local x = −FLAG_WIDTH/2)
+  for (const flag of parts.flag.children) {
+    const positions = flag.geometry.attributes.position;
+    const original = flag.userData.originalPositions;
+    for (let v = 0; v < positions.count; v++) {
+      const origX = original[v * 3];
+      const dist = Math.max((origX + 0.2) / 0.4, 0);
+      positions.setZ(v, original[v * 3 + 2] + Math.sin(time * 5 + origX * 10) * 0.02 * dist);
+    }
+    positions.needsUpdate = true;
+  }
 
-  // ── Sail Billow Animation ──
-  const sailsGroup = boat.getObjectByName('sails');
-  if (sailsGroup) {
-    sailsGroup.children.forEach((sail, index) => {
-      if (sail.userData.bellySail) {
-        const positions = sail.geometry.attributes.position;
-        const originalPositions = sail.userData.originalPositions;
-
-        if (!originalPositions) {
-          // Store original positions on first frame
-          sail.userData.originalPositions = new Float32Array(positions.array);
-          return;
-        }
-
-        for (let v = 0; v < positions.count; v++) {
-          const origZ = originalPositions[v * 3 + 2];
-          const x = positions.getX(v);
-          // Add animated wind ripple on top of the baked belly curve
-          const ripple = Math.sin(time * 2.5 + x * 4 + index * 1.5) * 0.02;
-          positions.setZ(v, origZ + ripple);
-        }
-        positions.needsUpdate = true;
-      }
+  // Lantern flicker (skipped while highlighted, and when there are no lanterns)
+  if (normalized.lanternCount > 0 && boat.userData.highlightedGroup !== parts.lanterns) {
+    lanternLights.forEach((light, index) => {
+      light.intensity = light.userData.baseIntensity * 0.85
+        + Math.sin(time * 3 + index * 2.7) * 0.1
+        + Math.sin(time * 7.1 + index * 1.3) * 0.05;
     });
   }
 
-  // ── Flag Flutter ──
-  const flagGroup = boat.getObjectByName('flag');
-  if (flagGroup) {
-    flagGroup.children.forEach(flag => {
-      if (flag.userData.isFlag) {
-        const positions = flag.geometry.attributes.position;
-        const originalPositions = flag.userData.originalPositions;
+  // Crew sway
+  parts.crew.children.forEach((member, index) => {
+    member.rotation.z = Math.sin(time * 1.5 + index * 1.8) * 0.05;
+  });
 
-        if (!originalPositions) {
-          flag.userData.originalPositions = new Float32Array(positions.array);
-          return;
-        }
-
-        for (let v = 0; v < positions.count; v++) {
-          const origX = originalPositions[v * 3];
-          const origZ = originalPositions[v * 3 + 2];
-          // Flutter increases with distance from pole
-          const dist = (origX + 0.2) / 0.4; // normalize
-          const flutter = Math.sin(time * 5 + origX * 10) * 0.02 * Math.max(dist, 0);
-          positions.setZ(v, origZ + flutter);
-        }
-        positions.needsUpdate = true;
-      }
-    });
-  }
-
-  // ── Lantern Flicker ──
-  const lanternGroup = boat.getObjectByName('lanterns');
-  if (lanternGroup) {
-    lanternGroup.children.forEach((child, index) => {
-      if (child.isPointLight) {
-        // Randomized flicker
-        child.intensity = 0.25 + Math.sin(time * 3 + index * 2.7) * 0.1
-                          + Math.sin(time * 7.1 + index * 1.3) * 0.05;
-      }
-    });
-  }
-
-  // ── Crew Sway ──
-  const crewGroup = boat.getObjectByName('crew');
-  if (crewGroup) {
-    crewGroup.children.forEach((member, index) => {
-      member.rotation.z = Math.sin(time * 1.5 + index * 1.8) * 0.05;
-    });
-  }
-
-  // ── Fleet Bobbing ──
-  const fleetGroup = boat.getObjectByName('fleet');
-  if (fleetGroup) {
-    fleetGroup.children.forEach((fleetBoat) => {
-      const worldPos = new THREE.Vector3();
-      fleetBoat.getWorldPosition(worldPos);
-
-      // We already translated the parent boat to waveY, so offset the difference
-      const localWaveY = getWaveHeightAt(worldPos.x, worldPos.z, time) - waveY;
-      
-      // Base Y offset for fleet is 0 in builder, so just apply wave offset directly
-      fleetBoat.position.y = localWaveY;
-
-      const waveYFront = getWaveHeightAt(worldPos.x + 0.5, worldPos.z, time);
-      const waveYBack = getWaveHeightAt(worldPos.x - 0.5, worldPos.z, time);
-      fleetBoat.rotation.x = (waveYBack - waveYFront) * 0.2;
-      
-      // Independent roll
-      const waveYLeft = getWaveHeightAt(worldPos.x, worldPos.z - 0.5, time);
-      const waveYRight = getWaveHeightAt(worldPos.x, worldPos.z + 0.5, time);
-      fleetBoat.rotation.z = (waveYLeft - waveYRight) * 0.3;
-      
-      // Independent sail billow for fleet
-      const sail = fleetBoat.children.find(c => c.userData && c.userData.bellySail);
-      if (sail) {
-        const positions = sail.geometry.attributes.position;
-        if (!sail.userData.originalPositions) {
-          sail.userData.originalPositions = new Float32Array(positions.array);
-        }
-        for (let v = 0; v < positions.count; v++) {
-          const origZ = sail.userData.originalPositions[v * 3 + 2];
-          const x = positions.getX(v);
-          const ripple = Math.sin(time * 3 + x * 5 + fleetBoat.position.x) * 0.02;
-          positions.setZ(v, origZ + ripple);
-        }
-        positions.needsUpdate = true;
-      }
-    });
+  // Fleet: each companion rides its own patch of ocean
+  for (const fleetBoat of parts.fleet.children) {
+    fleetBoat.getWorldPosition(_worldPos);
+    // Parent is already at boatY, so subtract it out
+    applyWaveMotion(fleetBoat, _worldPos.x, _worldPos.z, time, boatY);
+    rippleSail(fleetBoat.userData.sail, time, fleetBoat.position.x, 3, 5);
   }
 }
 
 /**
- * Play the entrance animation — boat sails in from the horizon
- * @param {THREE.Group} boat - The boat group
- * @returns {gsap.core.Timeline} GSAP timeline for chaining
+ * Entrance — boat sails in from the horizon
  */
-export function playEntranceAnimation(boat) {
-  // Start position: off-screen to the right, below water
-  boat.position.set(15, -2, 5);
-  boat.rotation.y = -Math.PI * 0.15;
-  boat.scale.set(0.01, 0.01, 0.01);
+export function playEntranceAnimation(boat, { reducedMotion = false } = {}) {
+  gsap.killTweensOf([boat.position, boat.scale, boat.rotation, boat.userData]);
   boat.visible = true;
 
-  const tl = gsap.timeline({
-    defaults: { ease: 'power2.out' },
-  });
-
-  // Scale up from tiny (appearing on horizon)
-  tl.to(boat.scale, {
-    x: 1, y: 1, z: 1,
-    duration: 1.5,
-    ease: 'back.out(1.2)',
-  });
-
-  // Sail in from right to center
-  tl.to(boat.position, {
-    x: 0,
-    z: 0,
-    duration: 2.5,
-    ease: 'power3.out',
-  }, '-=1.2');
-
-  // Rise above water
-  tl.to(boat.position, {
-    y: 0,
-    duration: 1.0,
-    ease: 'power2.out',
-  }, '-=2.0');
-
-  // Straighten rotation
-  tl.to(boat.rotation, {
-    y: 0,
-    duration: 2.0,
-    ease: 'power2.out',
-  }, '-=2.0');
-
-  return tl;
-}
-
-/**
- * Play exit animation — boat sails away
- * @param {THREE.Group} boat - The boat group
- * @returns {gsap.core.Timeline}
- */
-export function playExitAnimation(boat) {
-  const tl = gsap.timeline({
-    defaults: { ease: 'power2.in' },
-  });
-
-  tl.to(boat.position, {
-    x: -15,
-    z: -5,
-    duration: 2.0,
-  });
-
-  tl.to(boat.scale, {
-    x: 0.01, y: 0.01, z: 0.01,
-    duration: 1.5,
-  }, '-=1.5');
-
-  tl.to(boat.rotation, {
-    y: Math.PI * 0.2,
-    duration: 1.5,
-  }, '-=1.5');
-
-  tl.call(() => {
-    boat.visible = false;
-  });
-
-  return tl;
-}
-
-/**
- * Create a wake trail behind the boat (particle trail)
- * @param {THREE.Scene} scene
- * @returns {Object} Wake object with update function
- */
-export function createWake(scene) {
-  const wakeCount = 200;
-  const geometry = new THREE.BufferGeometry();
-  const positions = new Float32Array(wakeCount * 3);
-  const opacities = new Float32Array(wakeCount);
-
-  for (let i = 0; i < wakeCount; i++) {
-    positions[i * 3] = 0;
-    positions[i * 3 + 1] = 0;
-    positions[i * 3 + 2] = 0;
-    opacities[i] = 0;
+  if (reducedMotion) {
+    boat.position.set(0, 0, 0);
+    boat.rotation.set(0, 0, 0);
+    boat.scale.set(1, 1, 1);
+    boat.userData.sinkOffset = 0;
+    return gsap.timeline();
   }
 
+  boat.position.set(15, 0, 5);
+  boat.rotation.y = -Math.PI * 0.15;
+  boat.scale.set(0.01, 0.01, 0.01);
+  boat.userData.sinkOffset = -2;
+
+  const tl = gsap.timeline({ defaults: { ease: 'power2.out' } });
+  tl.to(boat.scale, { x: 1, y: 1, z: 1, duration: 1.5, ease: 'back.out(1.2)' });
+  tl.to(boat.position, { x: 0, z: 0, duration: 2.5, ease: 'power3.out' }, '-=1.2');
+  tl.to(boat.userData, { sinkOffset: 0, duration: 1.0 }, '-=2.0');
+  tl.to(boat.rotation, { y: 0, duration: 2.0 }, '-=2.0');
+
+  return tl;
+}
+
+/**
+ * Exit — boat sails away, then calls onDone
+ */
+export function playExitAnimation(boat, { reducedMotion = false, onDone } = {}) {
+  gsap.killTweensOf([boat.position, boat.scale, boat.rotation, boat.userData]);
+  if (reducedMotion) {
+    boat.visible = false;
+    onDone?.();
+    return gsap.timeline();
+  }
+
+  const tl = gsap.timeline({ defaults: { ease: 'power2.in' } });
+  tl.to(boat.position, { x: -15, z: -5, duration: 2.0 });
+  tl.to(boat.scale, { x: 0.01, y: 0.01, z: 0.01, duration: 1.5 }, '-=1.5');
+  tl.to(boat.rotation, { y: Math.PI * 0.2, duration: 1.5 }, '-=1.5');
+  tl.call(() => {
+    boat.visible = false;
+    onDone?.();
+  });
+  return tl;
+}
+
+/**
+ * Wake trail: particles emitted at the stern that drift astern, spread and fade.
+ * The boat is anchored, so the wake streams backwards to sell forward motion.
+ */
+export function createWake(scene) {
+  const COUNT = 220;
+  const LIFETIME = 3.5; // seconds
+  const EMIT_INTERVAL = LIFETIME / COUNT;
+
+  const positions = new Float32Array(COUNT * 3);
+  const colors = new Float32Array(COUNT * 3);
+  const velocities = new Float32Array(COUNT * 3);
+  const ages = new Float32Array(COUNT).fill(LIFETIME); // start dead
+
+  const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
   const material = new THREE.PointsMaterial({
-    color: 0xc8e6f0,
     size: 0.12,
+    vertexColors: true,
     transparent: true,
-    opacity: 0.3,
-    blending: THREE.AdditiveBlending,
+    opacity: 0.5,
+    blending: THREE.AdditiveBlending, // colour → black == fully faded
     depthWrite: false,
   });
 
-  const wake = new THREE.Points(geometry, material);
-  scene.add(wake);
+  const points = new THREE.Points(geometry, material);
+  points.frustumCulled = false;
+  scene.add(points);
 
-  let headIndex = 0;
+  const foam = new THREE.Color(0xc8e6f0);
+  let head = 0;
+  let lastTime = null;
+  let emitAccumulator = 0;
 
   return {
-    mesh: wake,
-    update(boatPosition, time) {
-      const positions = wake.geometry.attributes.position.array;
+    mesh: points,
+    update(boat, time) {
+      const dt = lastTime === null ? 0 : Math.min(time - lastTime, 0.1);
+      lastTime = time;
 
-      // Add new wake particle at boat stern
-      positions[headIndex * 3] = boatPosition.x - 2;
-      positions[headIndex * 3 + 1] = boatPosition.y + 0.05;
-      positions[headIndex * 3 + 2] = boatPosition.z + (Math.random() - 0.5) * 0.5;
-
-      headIndex = (headIndex + 1) % wakeCount;
-
-      // Spread and fade older particles
-      for (let i = 0; i < wakeCount; i++) {
-        positions[i * 3 + 2] += (Math.random() - 0.5) * 0.01; // Drift sideways
-        positions[i * 3 + 1] -= 0.001; // Sink slowly
+      // Emit from the stern in world space
+      emitAccumulator += dt;
+      const halfLength = boat.userData.dims.length / 2;
+      while (emitAccumulator >= EMIT_INTERVAL) {
+        emitAccumulator -= EMIT_INTERVAL;
+        _stern.set(-halfLength, 0, (Math.random() - 0.5) * 0.4);
+        boat.localToWorld(_stern);
+        const i3 = head * 3;
+        positions[i3] = _stern.x;
+        positions[i3 + 1] = getWaveHeightAt(_stern.x, _stern.z, time) + 0.05;
+        positions[i3 + 2] = _stern.z;
+        velocities[i3] = -1.2; // stream astern
+        velocities[i3 + 1] = 0;
+        velocities[i3 + 2] = (_stern.z - boat.position.z) * 0.6; // fan outward
+        ages[head] = 0;
+        head = (head + 1) % COUNT;
       }
 
-      wake.geometry.attributes.position.needsUpdate = true;
+      for (let i = 0; i < COUNT; i++) {
+        const i3 = i * 3;
+        if (ages[i] >= LIFETIME) {
+          colors[i3] = colors[i3 + 1] = colors[i3 + 2] = 0;
+          continue;
+        }
+        ages[i] += dt;
+        positions[i3] += velocities[i3] * dt;
+        positions[i3 + 2] += velocities[i3 + 2] * dt;
+        positions[i3 + 1] = getWaveHeightAt(positions[i3], positions[i3 + 2], time) + 0.05;
+        const life = Math.max(0, 1 - ages[i] / LIFETIME);
+        colors[i3] = foam.r * life;
+        colors[i3 + 1] = foam.g * life;
+        colors[i3 + 2] = foam.b * life;
+      }
+
+      geometry.attributes.position.needsUpdate = true;
+      geometry.attributes.color.needsUpdate = true;
+    },
+    dispose() {
+      scene.remove(points);
+      geometry.dispose();
+      material.dispose();
     },
   };
 }
 
 /**
- * Highlight a specific part of the boat (Micro-interaction)
- * @param {THREE.Group} boat - The boat group
- * @param {string} partName - Name of the part to highlight (hull, sails, lanterns, crew, flag)
+ * Highlight a part of the boat (stat hover/focus micro-interaction)
+ * @param {string} partName - hull | sails | lanterns | crew | flag | fleet
  */
 export function highlightPart(boat, partName) {
   if (!boat) return;
+  const targetGroup = boat.userData.parts?.[partName];
+  if (boat.userData.highlightedGroup === targetGroup) return;
 
-  // Restore any currently highlighted parts first
   unhighlightPart(boat);
+  if (!targetGroup || targetGroup.children.length === 0) return;
 
-  let targetGroup = null;
+  boat.userData.highlightedGroup = targetGroup;
+  gsap.to(targetGroup.scale, { x: 1.15, y: 1.15, z: 1.15, duration: 0.3, ease: 'back.out(2)', overwrite: true });
 
-  if (partName === 'hull') targetGroup = boat.getObjectByName('hull');
-  if (partName === 'sails') targetGroup = boat.getObjectByName('sails');
-  if (partName === 'lanterns') targetGroup = boat.getObjectByName('lanterns');
-  if (partName === 'crew') targetGroup = boat.getObjectByName('crew');
-  if (partName === 'flag') targetGroup = boat.getObjectByName('flag');
-
-  if (targetGroup) {
-    boat.userData.highlightedGroup = targetGroup;
-
-    // Tween scale up slightly
-    gsap.to(targetGroup.scale, {
-      x: 1.15, y: 1.15, z: 1.15,
-      duration: 0.3,
-      ease: 'back.out(2)',
-    });
-
-    // If meshes have emissive properties, boost them
-    targetGroup.traverse(child => {
-      if (child.isMesh && child.material) {
-        // Clone material so we don't highlight ALL instances if sharing materials
-        if (!child.userData.originalMaterial) {
-          child.userData.originalMaterial = child.material;
-          child.material = child.material.clone();
-        }
-        
-        if (child.material.emissive) {
-          gsap.to(child.material.emissive, {
-            r: 0.0, g: 0.8, b: 1.0, // Cyan highlight
-            duration: 0.3
-          });
-          gsap.to(child.material, {
-            emissiveIntensity: 1.5,
-            duration: 0.3
-          });
-        }
+  targetGroup.traverse((child) => {
+    if (child.isMesh && child.material?.emissive) {
+      // Per-mesh clone so shared materials elsewhere aren't lit up too
+      if (!child.userData.originalMaterial) {
+        child.userData.originalMaterial = child.material;
+        child.material = child.material.clone();
       }
-      // If it's a point light (lanterns)
-      if (child.isPointLight) {
-        if (child.userData.baseIntensity === undefined) {
-          child.userData.baseIntensity = child.intensity;
-        }
-        gsap.to(child, {
-          intensity: 2.0,
-          distance: 6,
-          duration: 0.3
-        });
-      }
-    });
-  }
+      // Kill any pending restore so its onComplete can't swap the material back mid-highlight
+      gsap.killTweensOf([child.material, child.material.emissive]);
+      gsap.to(child.material.emissive, { r: 0.0, g: 0.8, b: 1.0, duration: 0.3 });
+      gsap.to(child.material, { emissiveIntensity: 1.5, duration: 0.3 });
+    }
+    if (child.isPointLight) {
+      gsap.to(child, { intensity: 2.0, distance: 6, duration: 0.3, overwrite: true });
+    }
+  });
 }
 
 /**
  * Restore highlighted parts back to normal
- * @param {THREE.Group} boat 
  */
 export function unhighlightPart(boat) {
   if (!boat || !boat.userData.highlightedGroup) return;
-
   const targetGroup = boat.userData.highlightedGroup;
+  boat.userData.highlightedGroup = null;
 
-  // Restore scale
-  gsap.to(targetGroup.scale, {
-    x: 1, y: 1, z: 1,
-    duration: 0.4,
-    ease: 'power2.out',
-  });
+  gsap.to(targetGroup.scale, { x: 1, y: 1, z: 1, duration: 0.4, ease: 'power2.out', overwrite: true });
 
-  // Restore materials
-  targetGroup.traverse(child => {
+  targetGroup.traverse((child) => {
     if (child.isMesh && child.userData.originalMaterial) {
-      if (child.material.emissive) {
-        const origEmissive = child.userData.originalMaterial.emissive;
-        const origIntensity = child.userData.originalMaterial.emissiveIntensity;
-        gsap.to(child.material.emissive, {
-          r: origEmissive.r, g: origEmissive.g, b: origEmissive.b,
-          duration: 0.4
-        });
-        gsap.to(child.material, {
-          emissiveIntensity: origIntensity,
-          duration: 0.4,
-          onComplete: () => {
-            // Re-apply original shared material
-            child.material.dispose();
-            child.material = child.userData.originalMaterial;
-            child.userData.originalMaterial = null;
-          }
-        });
-      }
+      const original = child.userData.originalMaterial;
+      const highlighted = child.material;
+      gsap.killTweensOf([highlighted, highlighted.emissive]);
+      gsap.to(highlighted.emissive, { r: original.emissive.r, g: original.emissive.g, b: original.emissive.b, duration: 0.4 });
+      gsap.to(highlighted, {
+        emissiveIntensity: original.emissiveIntensity,
+        duration: 0.4,
+        onComplete: () => {
+          highlighted.dispose();
+          child.material = original;
+          child.userData.originalMaterial = null;
+        },
+      });
     }
-    // Restore point lights
     if (child.isPointLight && child.userData.baseIntensity !== undefined) {
       gsap.to(child, {
         intensity: child.userData.baseIntensity,
-        distance: 4,
-        duration: 0.4
+        distance: child.userData.baseDistance,
+        duration: 0.4,
+        overwrite: true,
       });
     }
   });
-
-  boat.userData.highlightedGroup = null;
 }

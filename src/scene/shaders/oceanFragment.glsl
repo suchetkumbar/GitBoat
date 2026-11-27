@@ -94,5 +94,5 @@ void main() {
   waterColor = mix(waterColor, uDeepColor * 0.5, distFade * 0.4);
 
   // --- Final output ---
-  gl_FragColor = vec4(waterColor, 0.94);
+  gl_FragColor = vec4(waterColor, 1.0);
 }

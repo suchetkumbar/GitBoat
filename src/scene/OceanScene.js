@@ -4,10 +4,25 @@
    ============================================ */
 
 import * as THREE from 'three';
+import { gsap } from 'gsap';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import oceanVertexShader from './shaders/oceanVertex.glsl';
 import oceanFragmentShader from './shaders/oceanFragment.glsl';
 import { createParticles, updateParticles } from './Particles.js';
+
+// ── Wave definition: single source of truth for the shader and CPU buoyancy ──
+export const WAVES = [
+  { steepness: 0.15, wavelength: 12.0, dir: [1.0, 0.6], speed: 0.8 },  // primary swell
+  { steepness: 0.1, wavelength: 8.0, dir: [-0.4, 1.0], speed: 1.2 },   // secondary chop
+  { steepness: 0.06, wavelength: 4.0, dir: [0.7, -0.3], speed: 1.6 },  // small ripples
+];
+
+// Precomputed constants for getWaveHeightAt
+const WAVE_CONSTANTS = WAVES.map((w) => {
+  const k = (2 * Math.PI) / w.wavelength;
+  const len = Math.hypot(w.dir[0], w.dir[1]);
+  return { k, c: Math.sqrt(9.8 / k), dx: w.dir[0] / len, dz: w.dir[1] / len, a: w.steepness / k, speed: w.speed };
+});
 
 // ── Scene Configuration ──
 const CONFIG = {
@@ -22,6 +37,8 @@ const CONFIG = {
     far: 200,
     position: new THREE.Vector3(0, 8, 20),
     lookAt: new THREE.Vector3(0, 0, 0),
+    profilePosition: new THREE.Vector3(6, 5, 10),
+    profileTarget: new THREE.Vector3(0, 0.8, 0),
   },
   sun: {
     direction: new THREE.Vector3(0.5, 0.4, 0.3),
@@ -39,13 +56,12 @@ const CONFIG = {
 };
 
 let scene, camera, renderer, controls;
-let oceanMesh, oceanMaterial;
+let oceanMaterial;
 let particles;
 let clock;
-let animationFrameId = null;
-let isRunning = false;
 let onUpdateCallbacks = [];
 let hemiLight, sunLight, skyMat;
+let reducedMotion = false;
 
 // ── Public API ──
 
@@ -53,7 +69,8 @@ let hemiLight, sunLight, skyMat;
  * Initialize the ocean scene and start rendering
  * @param {HTMLCanvasElement} canvas - The canvas element to render to
  */
-export function initOceanScene(canvas) {
+export function initOceanScene(canvas, options = {}) {
+  reducedMotion = !!options.reducedMotion;
   clock = new THREE.Clock();
 
   // Renderer
@@ -70,7 +87,7 @@ export function initOceanScene(canvas) {
 
   // Scene
   scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(CONFIG.colors.fog, 0.012);
+  scene.fog = new THREE.FogExp2(CONFIG.colors.fog.clone(), 0.012);
 
   // Camera
   camera = new THREE.PerspectiveCamera(
@@ -92,7 +109,7 @@ export function initOceanScene(canvas) {
   controls.enableZoom = true;
   controls.zoomSpeed = 0.6; // Smoother zoom curve
   controls.enablePan = false;
-  controls.autoRotate = true;
+  controls.autoRotate = !reducedMotion;
   controls.autoRotateSpeed = 0.3;
   controls.touches = {
     ONE: THREE.TOUCH.ROTATE,
@@ -109,8 +126,7 @@ export function initOceanScene(canvas) {
   window.addEventListener('resize', handleResize);
 
   // Start render loop
-  isRunning = true;
-  animate();
+  renderer.setAnimationLoop(animate);
 
   return { scene, camera, renderer, controls };
 }
@@ -126,96 +142,43 @@ export function getScene() {
  * Get the ocean wave height at a given XZ position (for boat bobbing)
  */
 export function getWaveHeightAt(x, z, time) {
-  // Replicate the Gerstner wave math from the vertex shader
+  // Vertical component of the Gerstner waves in oceanVertex.glsl. (The shader also
+  // displaces horizontally; ignoring that is a close-enough approximation for buoyancy.)
   let height = 0;
-  const waves = [
-    { steepness: 0.15, wavelength: 12.0, dir: [1.0, 0.6], speed: 0.8 },
-    { steepness: 0.1, wavelength: 8.0, dir: [-0.4, 1.0], speed: 1.2 },
-    { steepness: 0.06, wavelength: 4.0, dir: [0.7, -0.3], speed: 1.6 },
-  ];
-
-  for (const wave of waves) {
-    const k = (2 * Math.PI) / wave.wavelength;
-    const c = Math.sqrt(9.8 / k);
-    const dirLen = Math.sqrt(wave.dir[0] ** 2 + wave.dir[1] ** 2);
-    const dx = wave.dir[0] / dirLen;
-    const dz = wave.dir[1] / dirLen;
-    const f = k * (dx * x + dz * z - c * time * wave.speed);
-    const a = wave.steepness / k;
-    height += a * Math.sin(f);
+  for (const w of WAVE_CONSTANTS) {
+    height += w.a * Math.sin(w.k * (w.dx * x + w.dz * z - w.c * time * w.speed));
   }
-
   return height * CONFIG.ocean.waveHeight;
-}
-
-/**
- * Set OrbitControls target (e.g., focus on boat)
- */
-export function setFocusTarget(target) {
-  if (controls) {
-    controls.target.copy(target);
-  }
 }
 
 /**
  * Pause/resume auto-rotate
  */
 export function setAutoRotate(enabled) {
-  if (controls) {
-    controls.autoRotate = enabled;
-  }
+  if (controls) controls.autoRotate = enabled && !reducedMotion;
+}
+
+function moveCamera(position, target, duration) {
+  if (!camera || !controls) return;
+  const d = reducedMotion ? 0 : duration;
+  gsap.to(camera.position, { x: position.x, y: position.y, z: position.z, duration: d, ease: 'power3.inOut', overwrite: true });
+  gsap.to(controls.target, { x: target.x, y: target.y, z: target.z, duration: d, ease: 'power3.inOut', overwrite: true });
 }
 
 /**
- * Adjust camera for profile view (closer, angled)
+ * Camera for profile view: closer, angled, focused on the boat
  */
 export function setCameraForProfile() {
-  if (camera && controls) {
-    controls.autoRotateSpeed = 0.15;
-    // Animate camera closer to the boat
-    const targetPos = { x: 6, y: 5, z: 10 };
-    const current = camera.position;
-    const steps = 60;
-    let step = 0;
-    const moveCamera = () => {
-      if (step >= steps) return;
-      step++;
-      const t = step / steps;
-      const ease = 1 - Math.pow(1 - t, 3);
-      camera.position.x += (targetPos.x - current.x) * ease * 0.02;
-      camera.position.y += (targetPos.y - current.y) * ease * 0.02;
-      camera.position.z += (targetPos.z - current.z) * ease * 0.02;
-      requestAnimationFrame(moveCamera);
-    };
-    moveCamera();
-  }
+  if (controls) controls.autoRotateSpeed = 0.15;
+  moveCamera(CONFIG.camera.profilePosition, CONFIG.camera.profileTarget, 2.5);
 }
 
 /**
- * Reset camera for landing view
+ * Camera for landing view: back to the wide establishing shot
  */
 export function setCameraForLanding() {
-  if (camera && controls) {
-    controls.autoRotateSpeed = 0.3;
-  }
-}
-
-/**
- * Clean up resources
- */
-export function disposeOceanScene() {
-  isRunning = false;
-  if (animationFrameId) {
-    cancelAnimationFrame(animationFrameId);
-  }
-  if (renderer) {
-    renderer.dispose();
-  }
-  if (controls) {
-    controls.dispose();
-  }
-  window.removeEventListener('resize', handleResize);
-  onUpdateCallbacks = [];
+  if (controls) controls.autoRotateSpeed = 0.3;
+  moveCamera(CONFIG.camera.position, CONFIG.camera.lookAt, 2.0);
 }
 
 /**
@@ -239,82 +202,25 @@ export function offRenderUpdate(callback) {
 export function toggleNightMode(isNight) {
   if (!scene) return;
 
-  const duration = 2.0; // Seconds for transition using a quick tween logic
+  const duration = reducedMotion ? 0 : 2.0;
+  const tween = (target, vars) =>
+    gsap.to(target, { ...vars, duration, ease: 'power2.inOut', overwrite: 'auto' });
+  const tweenColor = (color, hex) => {
+    const c = new THREE.Color(hex);
+    tween(color, { r: c.r, g: c.g, b: c.b });
+  };
 
-  // Target Colors
-  const targetFogColor = isNight ? new THREE.Color(0x02050a) : CONFIG.colors.fog;
-  const targetDeepColor = isNight ? new THREE.Color(0x010308) : CONFIG.colors.deep;
-  const targetSurfaceColor = isNight ? new THREE.Color(0x042035) : CONFIG.colors.surface;
-  
-  // Ocean Shader Tween
+  // overwrite:'auto' means a fast re-toggle smoothly retargets instead of fighting
   if (oceanMaterial) {
-    // Quick manual tweening using requestAnimationFrame (GSAP is optional here)
-    const startDeep = oceanMaterial.uniforms.uDeepColor.value.clone();
-    const startSurface = oceanMaterial.uniforms.uSurfaceColor.value.clone();
-    
-    let startTime = null;
-    const animateOceanColors = (time) => {
-      if (!startTime) startTime = time;
-      const progress = Math.min((time - startTime) / (duration * 1000), 1.0);
-      
-      const easeProgress = progress < 0.5 ? 2 * progress * progress : 1 - Math.pow(-2 * progress + 2, 2) / 2; // Ease in out
-
-      oceanMaterial.uniforms.uDeepColor.value.copy(startDeep).lerp(targetDeepColor, easeProgress);
-      oceanMaterial.uniforms.uSurfaceColor.value.copy(startSurface).lerp(targetSurfaceColor, easeProgress);
-
-      if (skyMat) {
-        skyMat.uniforms.uNightMode.value = isNight ? easeProgress : (1.0 - easeProgress);
-      }
-
-      if (progress < 1.0) requestAnimationFrame(animateOceanColors);
-    };
-    requestAnimationFrame(animateOceanColors);
+    tweenColor(oceanMaterial.uniforms.uDeepColor.value, isNight ? 0x010308 : CONFIG.colors.deep);
+    tweenColor(oceanMaterial.uniforms.uSurfaceColor.value, isNight ? 0x042035 : CONFIG.colors.surface);
   }
-
-  // Fog Tween
-  if (scene.fog) {
-    const startFog = scene.fog.color.clone();
-    let startTime = null;
-    const animateFog = (time) => {
-      if (!startTime) startTime = time;
-      const progress = Math.min((time - startTime) / (duration * 1000), 1.0);
-      scene.fog.color.copy(startFog).lerp(targetFogColor, progress);
-      if (progress < 1.0) requestAnimationFrame(animateFog);
-    };
-    requestAnimationFrame(animateFog);
-  }
-
-  // Lights Tween
-  if (hemiLight) {
-    const targetIntensity = isNight ? 0.1 : 0.4;
-    const startIntensity = hemiLight.intensity;
-    // We could write another tight loop like above, but simple linear interpolation works for lights over 2s
-    let startTime = null;
-    const animateHemi = (time) => {
-      if (!startTime) startTime = time;
-      const progress = Math.min((time - startTime) / (duration * 1000), 1.0);
-      hemiLight.intensity = startIntensity + (targetIntensity - startIntensity) * progress;
-      if (progress < 1.0) requestAnimationFrame(animateHemi);
-    };
-    requestAnimationFrame(animateHemi);
-  }
-
+  if (skyMat) tween(skyMat.uniforms.uNightMode, { value: isNight ? 1 : 0 });
+  if (scene.fog) tweenColor(scene.fog.color, isNight ? 0x02050a : CONFIG.colors.fog);
+  if (hemiLight) tween(hemiLight, { intensity: isNight ? 0.1 : 0.4 });
   if (sunLight) {
-    const targetIntensity = isNight ? 0.3 : CONFIG.sun.intensity;
-    // Cool moonlight vs Warm sunlight
-    const targetColor = isNight ? new THREE.Color(0xb0d0ff) : new THREE.Color(CONFIG.sun.color);
-    const startIntensity = sunLight.intensity;
-    const startColor = sunLight.color.clone();
-
-    let startTime = null;
-    const animateSun = (time) => {
-      if (!startTime) startTime = time;
-      const progress = Math.min((time - startTime) / (duration * 1000), 1.0);
-      sunLight.intensity = startIntensity + (targetIntensity - startIntensity) * progress;
-      sunLight.color.copy(startColor).lerp(targetColor, progress);
-      if (progress < 1.0) requestAnimationFrame(animateSun);
-    };
-    requestAnimationFrame(animateSun);
+    tween(sunLight, { intensity: isNight ? 0.3 : CONFIG.sun.intensity });
+    tweenColor(sunLight.color, isNight ? 0xb0d0ff : CONFIG.sun.color);
   }
 }
 
@@ -357,19 +263,20 @@ function createOcean() {
     uniforms: {
       uTime: { value: 0 },
       uWaveHeight: { value: CONFIG.ocean.waveHeight },
+      uWaves: { value: WAVES.map((w) => new THREE.Vector4(w.steepness, w.wavelength, w.dir[0], w.dir[1])) },
+      uWaveSpeeds: { value: WAVES.map((w) => w.speed) },
       uSunDirection: { value: CONFIG.sun.direction },
-      uDeepColor: { value: CONFIG.colors.deep },
-      uSurfaceColor: { value: CONFIG.colors.surface },
+      // Cloned: these get tweened by night mode and CONFIG must stay the day target
+      uDeepColor: { value: CONFIG.colors.deep.clone() },
+      uSurfaceColor: { value: CONFIG.colors.surface.clone() },
       uFoamColor: { value: CONFIG.colors.foam },
       uSkyColor: { value: CONFIG.colors.sky },
     },
-    transparent: true,
-    side: THREE.DoubleSide,
-    depthWrite: true,
+    // Opaque + front-face only: camera can't go below the surface (maxPolarAngle)
+    side: THREE.FrontSide,
   });
 
-  oceanMesh = new THREE.Mesh(geometry, oceanMaterial);
-  scene.add(oceanMesh);
+  scene.add(new THREE.Mesh(geometry, oceanMaterial));
 }
 
 function createSkyDome() {
@@ -441,10 +348,6 @@ function handleResize() {
 }
 
 function animate() {
-  if (!isRunning) return;
-
-  animationFrameId = requestAnimationFrame(animate);
-
   const elapsed = clock.getElapsedTime();
 
   // Update ocean shader time

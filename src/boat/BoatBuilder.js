@@ -1,37 +1,22 @@
 /* ============================================
    GitBoat — Procedural Boat Builder
    Maps GitHub stats → 3D boat geometry
-   
-   Skills applied:
-   - @threejs-skills: Group hierarchy, BufferGeometry, 
-     material reuse, GSAP animations
-   - @3d-web-experience: Purpose-driven 3D, performance-aware
    ============================================ */
 
 import * as THREE from 'three';
 
-// ── Shared Materials (reuse per @threejs-skills best practice) ──
+// Number of real point lights per boat. Kept constant so swapping boats never
+// changes the scene's light count (which would force shader recompiles).
+export const LANTERN_LIGHT_COUNT = 2;
+const LANTERN_LIGHT_INTENSITY = 0.3;
+const LANTERN_LIGHT_DISTANCE = 3;
+
+// ── Shared materials (never disposed; per-boat materials are) ──
 const MATERIALS = {
-  hull: new THREE.MeshStandardMaterial({
-    color: 0x3a2518,
-    roughness: 0.85,
-    metalness: 0.05,
-  }),
-  hullDark: new THREE.MeshStandardMaterial({
-    color: 0x2a1a10,
-    roughness: 0.9,
-    metalness: 0.02,
-  }),
-  deck: new THREE.MeshStandardMaterial({
-    color: 0x6b4226,
-    roughness: 0.75,
-    metalness: 0.0,
-  }),
-  mast: new THREE.MeshStandardMaterial({
-    color: 0x4a3020,
-    roughness: 0.8,
-    metalness: 0.05,
-  }),
+  hull: new THREE.MeshStandardMaterial({ color: 0x3a2518, roughness: 0.85, metalness: 0.05 }),
+  hullDark: new THREE.MeshStandardMaterial({ color: 0x2a1a10, roughness: 0.9, metalness: 0.02 }),
+  deck: new THREE.MeshStandardMaterial({ color: 0x6b4226, roughness: 0.75, metalness: 0.0 }),
+  mast: new THREE.MeshStandardMaterial({ color: 0x4a3020, roughness: 0.8, metalness: 0.05 }),
   sail: new THREE.MeshStandardMaterial({
     color: 0xf0e6d2,
     roughness: 0.6,
@@ -40,56 +25,65 @@ const MATERIALS = {
     transparent: true,
     opacity: 0.92,
   }),
-  lanternGlow: new THREE.MeshBasicMaterial({
-    color: 0xffb347,
+  // Standard (not Basic) so it has an emissive channel the hover highlight can drive
+  lanternGlow: new THREE.MeshStandardMaterial({
+    color: 0x000000,
+    emissive: 0xffb347,
+    emissiveIntensity: 1.0,
     transparent: true,
     opacity: 0.9,
   }),
-  lanternPost: new THREE.MeshStandardMaterial({
-    color: 0x2a2015,
-    roughness: 0.7,
-    metalness: 0.3,
-  }),
-  crew: new THREE.MeshStandardMaterial({
-    color: 0x8899aa,
-    roughness: 0.5,
-    metalness: 0.1,
-  }),
-  flag: new THREE.MeshStandardMaterial({
-    color: 0x00d4ff,
-    roughness: 0.4,
-    metalness: 0.0,
-    side: THREE.DoubleSide,
-  }),
-  railing: new THREE.MeshStandardMaterial({
-    color: 0x4a3828,
-    roughness: 0.7,
-    metalness: 0.15,
-  }),
+  lanternPost: new THREE.MeshStandardMaterial({ color: 0x2a2015, roughness: 0.7, metalness: 0.3 }),
+  crew: new THREE.MeshStandardMaterial({ color: 0x8899aa, roughness: 0.5, metalness: 0.1 }),
+  flag: new THREE.MeshStandardMaterial({ color: 0x00d4ff, roughness: 0.4, metalness: 0.0, side: THREE.DoubleSide }),
+  railing: new THREE.MeshStandardMaterial({ color: 0x4a3828, roughness: 0.7, metalness: 0.15 }),
 };
+const SHARED_MATERIALS = new Set(Object.values(MATERIALS));
 
-// ── Stat Normalization ──
-// Maps raw GitHub stats to user-friendly ranges for boat building
-function normalizeStats(stats) {
-  // Use a root curve for commits so average users still get a decent sized hull
-  // e.g., 700 commits = ~0.9 scale, 5000 commits = ~1.3 scale
+// ── Seeded RNG: the same username always produces the same boat ──
+export function hashString(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function createRng(seed) {
+  let a = seed >>> 0;
+  return function mulberry32() {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max);
+}
+
+// ── Stat normalization: raw GitHub stats → boat parameters ──
+export function normalizeStats(stats) {
+  // Root curve so average users still get a decent hull: 0.4 → 1.3
   const commitsRatio = Math.min((stats.totalCommits || 0) / 3000, 1.0);
-  const hullScale = 0.4 + Math.pow(commitsRatio, 0.6) * 0.9; // Scale from 0.4 to 1.3
-  
-  // Sails: 1 sail per 3 repos. Max 6 masts.
-  const sailCount = Math.min(Math.max(Math.ceil((stats.publicRepos || 0) / 4), 1), 6);
-  
-  // Lanterns: 0 if 0 stars. 1 lantern per 10 stars, max 10.
-  const lanternCount = (stats.totalStars === 0) ? 0 : Math.min(Math.max(Math.ceil(stats.totalStars / 10), 1), 10);
-  
-  // Crew: 0 if 0 followers. 1 per 2 followers, max 8.
-  const crewCount = (stats.followers === 0) ? 0 : Math.min(Math.max(Math.ceil(stats.followers / 2), 1), 8);
-  
-  // Patina: Account age mapping 0-1
+  const hullScale = 0.4 + Math.pow(commitsRatio, 0.6) * 0.9;
+
+  // 1 sail per 4 repos, 1–6
+  const sailCount = clamp(Math.ceil((stats.publicRepos || 0) / 4), 1, 6);
+  // 1 lantern per 10 stars, 0–10
+  const stars = stats.totalStars || 0;
+  const lanternCount = stars === 0 ? 0 : clamp(Math.ceil(stars / 10), 1, 10);
+  // 1 crew per 2 followers, 0–8
+  const followers = stats.followers || 0;
+  const crewCount = followers === 0 ? 0 : clamp(Math.ceil(followers / 2), 1, 8);
+  // 1 fleet boat per 2 following, 0–5
+  const following = stats.following || 0;
+  const fleetCount = following === 0 ? 0 : clamp(Math.ceil(following / 2), 1, 5);
+  // Patina 0–1 over 10 years
   const patina = clamp((stats.accountAge || 0) / 10, 0.0, 1.0);
-  
-  // Fleet: 0 if 0 following. 1 per 2 following, max 5.
-  const fleetCount = (stats.following === 0) ? 0 : Math.min(Math.max(Math.ceil(stats.following / 2), 1), 5);
 
   return {
     hullScale,
@@ -100,123 +94,125 @@ function normalizeStats(stats) {
     fleetCount,
     avatarUrl: stats.avatarUrl,
     primaryLanguage: stats.primaryLanguage || 'Unknown',
+    seed: hashString((stats.login || 'gitboat').toLowerCase()),
   };
 }
 
-function clamp(value, min, max) {
-  return Math.min(Math.max(value, min), max);
+// ── Language → hull profile ──
+export function getHullProfile(language) {
+  if (['JavaScript', 'TypeScript', 'Vue', 'React'].includes(language)) {
+    return { shape: 'sleek', material: 'wood', lengthMult: 1.0, widthMult: 0.8, heightMult: 0.7 };
+  }
+  if (['Python', 'Jupyter Notebook'].includes(language)) {
+    return { shape: 'rounded', material: 'darkMetal', lengthMult: 1.2, widthMult: 0.9, heightMult: 1.0 };
+  }
+  if (['Java', 'C#', 'PHP'].includes(language)) {
+    return { shape: 'bulky', material: 'wood', lengthMult: 1.0, widthMult: 1.3, heightMult: 1.4 };
+  }
+  if (['C', 'C++', 'Rust', 'Go'].includes(language)) {
+    return { shape: 'angular', material: 'metal', lengthMult: 1.1, widthMult: 1.0, heightMult: 1.0 };
+  }
+  return { shape: 'default', material: 'wood', lengthMult: 1.0, widthMult: 1.0, heightMult: 1.0 };
+}
+
+/** Single source of truth for boat dimensions — every component builds from this. */
+export function getBoatDimensions(scale, profile) {
+  return {
+    length: (4 * scale + 2) * profile.lengthMult,
+    width: (1.2 * scale + 0.6) * profile.widthMult,
+    height: (0.8 * scale + 0.4) * profile.heightMult,
+    mastHeight: 2.5 * scale + 1.5,
+    yardLength: 1.0 * scale + 0.5,
+  };
 }
 
 /**
  * Build a procedural 3D boat from GitHub stats
- * @param {Object} stats - Normalized boat stats
- * @returns {THREE.Group} Boat group containing all geometry
+ * @param {Object} stats - Output of calculateBoatStats
+ * @returns {THREE.Group}
  */
 export function buildBoat(stats) {
   const normalized = normalizeStats(stats);
+  const profile = getHullProfile(normalized.primaryLanguage);
+  const dims = getBoatDimensions(normalized.hullScale, profile);
+  const rng = createRng(normalized.seed);
+
   const boatGroup = new THREE.Group();
   boatGroup.name = 'boat';
 
-  // Build components in dependency order
-  const hull = buildHull(normalized.hullScale, normalized.patina, normalized.primaryLanguage);
-  boatGroup.add(hull);
+  const hull = buildHull(dims, profile, normalized.patina);
+  const deck = buildDeck(dims);
+  const { masts, sails, mastPositions } = buildMastsAndSails(dims, normalized.sailCount);
+  const lanterns = buildLanterns(dims, normalized.lanternCount);
+  const crew = buildCrew(dims, normalized.crewCount, rng);
+  const flag = buildFlag(mastPositions[0], normalized.avatarUrl);
+  const railings = buildRailings(dims);
+  const fleet = buildFleet(dims, normalized.fleetCount);
 
-  const deck = buildDeck(normalized.hullScale);
-  boatGroup.add(deck);
+  boatGroup.add(hull, deck, masts, sails, lanterns, crew, flag, railings, fleet);
 
-  const { masts, sails } = buildMastsAndSails(normalized.hullScale, normalized.sailCount);
-  boatGroup.add(masts);
-  boatGroup.add(sails);
-
-  const lanterns = buildLanterns(normalized.hullScale, normalized.lanternCount);
-  boatGroup.add(lanterns);
-
-  const crew = buildCrew(normalized.hullScale, normalized.crewCount);
-  boatGroup.add(crew);
-
-  const flag = buildFlag(normalized.hullScale, normalized.avatarUrl);
-  boatGroup.add(flag);
-
-  const railings = buildRailings(normalized.hullScale);
-  boatGroup.add(railings);
-
-  const fleet = buildFleet(normalized.hullScale, normalized.fleetCount);
-  boatGroup.add(fleet);
-
-  // Store normalized stats for animation use
-  boatGroup.userData = { normalized, sails };
+  // Cached references so the per-frame animator never traverses the graph
+  boatGroup.userData = {
+    normalized,
+    dims,
+    parts: { hull, deck, masts, sails, lanterns, crew, flag, railings, fleet },
+    lanternLights: lanterns.children.filter((c) => c.isPointLight),
+  };
 
   return boatGroup;
 }
 
 /**
- * Dispose all boat geometry and materials
+ * Dispose all GPU resources owned by a boat (geometries, per-boat materials, textures).
+ * Shared materials are left alone.
  */
 export function disposeBoat(boatGroup) {
+  const geometries = new Set();
+  const materials = new Set();
+
   boatGroup.traverse((child) => {
-    if (child.isMesh) {
-      child.geometry.dispose();
-    }
+    if (!child.isMesh) return;
+    geometries.add(child.geometry);
+    const mats = [child.material, child.userData.originalMaterial].flat().filter(Boolean);
+    mats.forEach((m) => materials.add(m));
+  });
+
+  geometries.forEach((g) => g.dispose());
+  materials.forEach((m) => {
+    if (SHARED_MATERIALS.has(m)) return;
+    if (m.map) m.map.dispose();
+    m.dispose();
   });
 }
 
 // ── Hull ──
-function buildHull(scale, patina, language) {
+function buildHull(dims, profile, patina) {
   const hullGroup = new THREE.Group();
   hullGroup.name = 'hull';
 
-  let lengthMult = 1.0;
-  let widthMult = 1.0;
-  let heightMult = 1.0;
-  let materialType = 'wood';
-  let shapeStyle = 'default';
+  const { length, width, height } = dims;
 
-  if (['JavaScript', 'TypeScript', 'Vue', 'React'].includes(language)) {
-    shapeStyle = 'sleek';
-    widthMult = 0.8;
-    heightMult = 0.7;
-  } else if (['Python', 'Jupyter Notebook'].includes(language)) {
-    shapeStyle = 'rounded';
-    materialType = 'darkMetal';
-    lengthMult = 1.2;
-    widthMult = 0.9;
-  } else if (['Java', 'C#', 'PHP'].includes(language)) {
-    shapeStyle = 'bulky';
-    widthMult = 1.3;
-    heightMult = 1.4;
-  } else if (['C', 'C++', 'Rust', 'Go'].includes(language)) {
-    shapeStyle = 'angular';
-    materialType = 'metal';
-    lengthMult = 1.1;
-  }
-
-  const length = (4 * scale + 2) * lengthMult;
-  const width = (1.2 * scale + 0.6) * widthMult;
-  const height = (0.8 * scale + 0.4) * heightMult;
-
-  // Hull body using LatheGeometry for smooth boat shape
+  // Hull body via LatheGeometry
   const hullPoints = [];
   const segments = 16;
   for (let i = 0; i <= segments; i++) {
     const t = i / segments;
-    // Boat cross-section: wider at middle, narrower at bow/stern
     const x = t * length - length / 2;
-    
+
     let bowFactor;
-    if (shapeStyle === 'sleek') {
+    if (profile.shape === 'sleek') {
       bowFactor = 1 - Math.pow(t, 2.0); // wide stern, sharp bow
-    } else if (shapeStyle === 'rounded') {
+    } else if (profile.shape === 'rounded') {
       bowFactor = Math.sin(Math.acos(Math.abs(2 * t - 1))); // fully rounded
-    } else if (shapeStyle === 'bulky') {
+    } else if (profile.shape === 'bulky') {
       bowFactor = 1 - Math.pow(Math.abs(2 * t - 1), 4); // boxy
-    } else if (shapeStyle === 'angular') {
+    } else if (profile.shape === 'angular') {
       bowFactor = 1 - Math.abs(2 * t - 1); // diamond
     } else {
-      bowFactor = 1 - Math.pow(Math.abs(2 * t - 1), 2.5); // default
+      bowFactor = 1 - Math.pow(Math.abs(2 * t - 1), 2.5);
     }
 
-    const y = Math.max(bowFactor * width, 0.05); // prevent zero-radius
-    hullPoints.push(new THREE.Vector2(y, x));
+    hullPoints.push(new THREE.Vector2(Math.max(bowFactor * width, 0.05), x));
   }
 
   const hullGeometry = new THREE.LatheGeometry(hullPoints, 24, 0, Math.PI);
@@ -224,23 +220,22 @@ function buildHull(scale, patina, language) {
   hullGeometry.rotateZ(Math.PI / 2);
   hullGeometry.scale(1, 0.5, 1);
 
-  // Apply material based on language
   let hullMat;
-  if (materialType === 'metal') {
+  if (profile.material === 'metal') {
     hullMat = new THREE.MeshStandardMaterial({ color: 0x444a55, roughness: 0.4, metalness: 0.8 });
-  } else if (materialType === 'darkMetal') {
+  } else if (profile.material === 'darkMetal') {
     hullMat = new THREE.MeshStandardMaterial({ color: 0x1a2a3a, roughness: 0.6, metalness: 0.6 });
   } else {
     hullMat = MATERIALS.hull.clone();
   }
 
-  // Apply patina color shift
+  // Patina: weathered green on wood, rust on metal
   if (patina > 0.5) {
-    if (materialType === 'wood') {
+    if (profile.material === 'wood') {
       hullMat.color.lerp(new THREE.Color(0x2a3a2a), (patina - 0.5) * 0.6);
     } else {
-      hullMat.color.lerp(new THREE.Color(0x8a3a1a), (patina - 0.5) * 0.8); // Rust
-      hullMat.roughness += 0.2;
+      hullMat.color.lerp(new THREE.Color(0x8a3a1a), (patina - 0.5) * 0.8);
+      hullMat.roughness = Math.min(1, hullMat.roughness + 0.2);
     }
   }
 
@@ -249,13 +244,12 @@ function buildHull(scale, patina, language) {
   hullMesh.castShadow = true;
   hullGroup.add(hullMesh);
 
-  // Keel (bottom ridge)
-  const keelGeometry = new THREE.BoxGeometry(length * 0.9, 0.1, 0.08);
-  const keel = new THREE.Mesh(keelGeometry, MATERIALS.hullDark);
+  // Keel
+  const keel = new THREE.Mesh(new THREE.BoxGeometry(length * 0.9, 0.1, 0.08), MATERIALS.hullDark);
   keel.position.y = -height * 0.6;
   hullGroup.add(keel);
 
-  // Bowsprit (front pole)
+  // Bowsprit (bow is +X)
   const bowspritGeo = new THREE.CylinderGeometry(0.03, 0.02, length * 0.3, 6);
   bowspritGeo.rotateZ(Math.PI / 2);
   const bowsprit = new THREE.Mesh(bowspritGeo, MATERIALS.mast);
@@ -266,29 +260,21 @@ function buildHull(scale, patina, language) {
 }
 
 // ── Deck ──
-function buildDeck(scale) {
+function buildDeck({ length, width }) {
   const deckGroup = new THREE.Group();
   deckGroup.name = 'deck';
 
-  const length = 4 * scale + 2;
-  const width = 1.2 * scale + 0.6;
-
-  // Main deck surface
-  const deckGeo = new THREE.BoxGeometry(length * 0.85, 0.06, width * 0.8);
-  const deckMesh = new THREE.Mesh(deckGeo, MATERIALS.deck);
+  const deckMesh = new THREE.Mesh(new THREE.BoxGeometry(length * 0.85, 0.06, width * 0.8), MATERIALS.deck);
   deckMesh.position.y = 0.05;
   deckGroup.add(deckMesh);
 
   // Cabin (rear quarter)
-  const cabinGeo = new THREE.BoxGeometry(length * 0.22, 0.4, width * 0.5);
-  const cabin = new THREE.Mesh(cabinGeo, MATERIALS.hullDark);
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(length * 0.22, 0.4, width * 0.5), MATERIALS.hullDark);
   cabin.position.set(-length * 0.3, 0.28, 0);
   cabin.castShadow = true;
   deckGroup.add(cabin);
 
-  // Cabin roof (slightly wider)
-  const roofGeo = new THREE.BoxGeometry(length * 0.24, 0.04, width * 0.55);
-  const roof = new THREE.Mesh(roofGeo, MATERIALS.deck);
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(length * 0.24, 0.04, width * 0.55), MATERIALS.deck);
   roof.position.set(-length * 0.3, 0.5, 0);
   deckGroup.add(roof);
 
@@ -296,297 +282,242 @@ function buildDeck(scale) {
 }
 
 // ── Masts & Sails ──
-function buildMastsAndSails(scale, sailCount) {
+function buildMastsAndSails(dims, sailCount) {
   const mastsGroup = new THREE.Group();
   mastsGroup.name = 'masts';
   const sailsGroup = new THREE.Group();
   sailsGroup.name = 'sails';
 
-  const length = 4 * scale + 2;
-  const mastHeight = 2.5 * scale + 1.5;
+  const { length, mastHeight, yardLength } = dims;
+  const mastPositions = [];
 
-  // Sail positions along the hull (evenly spaced)
-  const positions = [];
-  for (let i = 0; i < sailCount; i++) {
-    const t = (i + 1) / (sailCount + 1); // evenly distribute from bow to stern
-    positions.push(length * (t - 0.5) * 0.7);
-  }
+  for (let index = 0; index < sailCount; index++) {
+    // Evenly spaced; index 0 is nearest the stern (−X)
+    const t = (index + 1) / (sailCount + 1);
+    const xPos = length * (t - 0.5) * 0.7;
+    // Tallest at the stern, slightly shorter toward the bow
+    const currentMastHeight = mastHeight * (1 - index * 0.08);
+    mastPositions.push({ x: xPos, height: currentMastHeight });
 
-  positions.forEach((xPos, index) => {
-    const currentMastHeight = mastHeight * (1 - index * 0.08); // Slightly shorter toward stern
-
-    // Mast pole
-    const mastGeo = new THREE.CylinderGeometry(0.04, 0.06, currentMastHeight, 8);
-    const mast = new THREE.Mesh(mastGeo, MATERIALS.mast);
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.06, currentMastHeight, 8), MATERIALS.mast);
     mast.position.set(xPos, currentMastHeight / 2, 0);
     mast.castShadow = true;
     mastsGroup.add(mast);
 
-    // Yardarm (horizontal cross-beam)
-    const yardLen = 1.0 * scale + 0.5;
-    const yardGeo = new THREE.CylinderGeometry(0.025, 0.025, yardLen, 6);
+    // Yardarm
+    const yardGeo = new THREE.CylinderGeometry(0.025, 0.025, yardLength, 6);
     yardGeo.rotateZ(Math.PI / 2);
     const yard = new THREE.Mesh(yardGeo, MATERIALS.mast);
     yard.position.set(xPos, currentMastHeight * 0.75, 0);
     mastsGroup.add(yard);
 
-    // Sail (quad plane, slightly curved via shape)
-    const sailWidth = yardLen * 0.85;
+    // Sail with baked belly curve
+    const sailWidth = yardLength * 0.85;
     const sailHeight = currentMastHeight * 0.45;
-    const sailGeo = new THREE.PlaneGeometry(sailWidth, sailHeight, 8, 4);
-
-    // Add belly curve to sail (wind bulge)
-    const sailPositions = sailGeo.attributes.position;
-    for (let v = 0; v < sailPositions.count; v++) {
-      const sx = sailPositions.getX(v);
-      const sy = sailPositions.getY(v);
-      // Parabolic belly: max Z displacement at center
-      const xFactor = 1 - Math.pow(sx / (sailWidth / 2), 2);
-      const yFactor = 1 - Math.pow(sy / (sailHeight / 2), 2);
-      const belly = xFactor * yFactor * 0.15;
-      sailPositions.setZ(v, belly);
-    }
-    sailGeo.computeVertexNormals();
-
+    const sailGeo = createBellySailGeometry(sailWidth, sailHeight, 8, 4);
     const sail = new THREE.Mesh(sailGeo, MATERIALS.sail);
     sail.position.set(xPos, currentMastHeight * 0.5, 0.08);
     sail.castShadow = true;
-    sail.userData.bellySail = true; // Tag for animation
+    sail.userData.bellySail = true;
+    sail.userData.originalPositions = new Float32Array(sailGeo.attributes.position.array);
     sailsGroup.add(sail);
 
     // Crow's nest on the tallest mast
     if (index === 0) {
-      const nestGeo = new THREE.CylinderGeometry(0.12, 0.1, 0.15, 8, 1, true);
-      const nest = new THREE.Mesh(nestGeo, MATERIALS.railing);
+      const nest = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.1, 0.15, 8, 1, true), MATERIALS.railing);
       nest.position.set(xPos, currentMastHeight * 0.85, 0);
       mastsGroup.add(nest);
     }
-  });
+  }
 
-  return { masts: mastsGroup, sails: sailsGroup };
+  return { masts: mastsGroup, sails: sailsGroup, mastPositions };
+}
+
+function createBellySailGeometry(width, height, segX, segY) {
+  const geo = new THREE.PlaneGeometry(width, height, segX, segY);
+  const pos = geo.attributes.position;
+  for (let v = 0; v < pos.count; v++) {
+    const xFactor = 1 - Math.pow(pos.getX(v) / (width / 2), 2);
+    const yFactor = 1 - Math.pow(pos.getY(v) / (height / 2), 2);
+    pos.setZ(v, xFactor * yFactor * 0.15);
+  }
+  geo.computeVertexNormals();
+  return geo;
 }
 
 // ── Lanterns ──
-function buildLanterns(scale, count) {
+function buildLanterns({ length, width }, count) {
   const lanternGroup = new THREE.Group();
   lanternGroup.name = 'lanterns';
 
-  const length = 4 * scale + 2;
-  const width = 1.2 * scale + 0.6;
-
-  // Reuse geometry per @threejs-skills
   const postGeo = new THREE.CylinderGeometry(0.015, 0.015, 0.3, 6);
   const glowGeo = new THREE.SphereGeometry(0.06, 8, 8);
+  const slots = [];
 
   for (let i = 0; i < count; i++) {
     const t = (i + 0.5) / count;
     const xPos = length * (t - 0.5) * 0.7;
-    const side = i % 2 === 0 ? 1 : -1;
-    const zPos = (width * 0.35) * side;
+    const zPos = width * 0.35 * (i % 2 === 0 ? 1 : -1);
+    slots.push([xPos, zPos]);
 
-    // Post
     const post = new THREE.Mesh(postGeo, MATERIALS.lanternPost);
     post.position.set(xPos, 0.22, zPos);
     lanternGroup.add(post);
 
-    // Glow orb
     const glow = new THREE.Mesh(glowGeo, MATERIALS.lanternGlow);
     glow.position.set(xPos, 0.4, zPos);
     lanternGroup.add(glow);
+  }
 
-    // Point light for actual glow effect (only on first few for perf)
-    if (i < 4) {
-      const light = new THREE.PointLight(0xffb347, 0.3, 3);
-      light.position.set(xPos, 0.4, zPos);
-      lanternGroup.add(light);
-    }
+  // Always the same number of lights; dark when there are no lanterns
+  for (let i = 0; i < LANTERN_LIGHT_COUNT; i++) {
+    const intensity = count > 0 ? LANTERN_LIGHT_INTENSITY : 0;
+    const light = new THREE.PointLight(0xffb347, intensity, LANTERN_LIGHT_DISTANCE);
+    const slot = slots.length ? slots[Math.floor((i * slots.length) / LANTERN_LIGHT_COUNT)] : [0, 0];
+    light.position.set(slot[0], 0.4, slot[1]);
+    light.userData.baseIntensity = intensity;
+    light.userData.baseDistance = LANTERN_LIGHT_DISTANCE;
+    lanternGroup.add(light);
   }
 
   return lanternGroup;
 }
 
-// ── Crew Members ──
-function buildCrew(scale, count) {
+// ── Crew ──
+function buildCrew({ length, width }, count, rng) {
   const crewGroup = new THREE.Group();
   crewGroup.name = 'crew';
 
-  const length = 4 * scale + 2;
-  const width = 1.2 * scale + 0.6;
-
-  // Reuse geometry
   const bodyGeo = new THREE.CylinderGeometry(0.04, 0.05, 0.2, 6);
   const headGeo = new THREE.SphereGeometry(0.04, 6, 6);
 
   for (let i = 0; i < count; i++) {
-    const crewMember = new THREE.Group();
+    const member = new THREE.Group();
 
-    // Body
     const body = new THREE.Mesh(bodyGeo, MATERIALS.crew);
     body.position.y = 0.15;
-    crewMember.add(body);
+    member.add(body);
 
-    // Head
     const head = new THREE.Mesh(headGeo, MATERIALS.crew);
     head.position.y = 0.3;
-    crewMember.add(head);
+    member.add(head);
 
-    // Position on deck
-    const xPos = (Math.random() - 0.5) * length * 0.5;
-    const zPos = (Math.random() - 0.5) * width * 0.4;
-    crewMember.position.set(xPos, 0.05, zPos);
-
-    crewGroup.add(crewMember);
+    // Deterministic placement (seeded by username)
+    member.position.set((rng() - 0.5) * length * 0.5, 0.05, (rng() - 0.5) * width * 0.4);
+    crewGroup.add(member);
   }
 
   return crewGroup;
 }
 
-// ── Flag ──
-function buildFlag(scale, avatarUrl) {
+// ── Flag (flies from the top of the tallest mast) ──
+const FLAG_WIDTH = 0.4;
+const FLAG_HEIGHT = 0.25;
+
+function buildFlag(mast, avatarUrl) {
   const flagGroup = new THREE.Group();
   flagGroup.name = 'flag';
 
-  const length = 4 * scale + 2;
-  const mastHeight = 2.5 * scale + 1.5;
-
-  // Flag cloth
-  const flagGeo = new THREE.PlaneGeometry(0.4, 0.25, 6, 3);
-
-  // Add wave to flag
-  const flagPositions = flagGeo.attributes.position;
-  for (let v = 0; v < flagPositions.count; v++) {
-    const x = flagPositions.getX(v);
-    flagPositions.setZ(v, Math.sin(x * 6) * 0.03);
+  const flagGeo = new THREE.PlaneGeometry(FLAG_WIDTH, FLAG_HEIGHT, 6, 3);
+  const pos = flagGeo.attributes.position;
+  for (let v = 0; v < pos.count; v++) {
+    pos.setZ(v, Math.sin(pos.getX(v) * 6) * 0.03);
   }
   flagGeo.computeVertexNormals();
 
   let flagMat = MATERIALS.flag;
-  
   if (avatarUrl) {
-    const textureLoader = new THREE.TextureLoader();
-    const texture = textureLoader.load(avatarUrl);
+    const loader = new THREE.TextureLoader();
+    loader.setCrossOrigin('anonymous'); // keep the canvas untainted for snapshots
+    const texture = loader.load(avatarUrl);
     texture.colorSpace = THREE.SRGBColorSpace;
-    flagMat = new THREE.MeshStandardMaterial({
-      map: texture,
-      roughness: 0.4,
-      metalness: 0.0,
-      side: THREE.DoubleSide,
-    });
+    flagMat = new THREE.MeshStandardMaterial({ map: texture, roughness: 0.4, metalness: 0.0, side: THREE.DoubleSide });
   }
 
   const flagMesh = new THREE.Mesh(flagGeo, flagMat);
-  flagMesh.position.set(
-    length * 0.35 * 0.7,    // Near front mast
-    mastHeight + 0.15,       // Top of tallest mast
-    0.2                      // Offset to side
-  );
-  flagMesh.userData.isFlag = true; // Tag for animation
+  // Plane is centred on its origin: shift by half its width so the hoist edge sits on the mast
+  flagMesh.position.set(mast.x + FLAG_WIDTH / 2, mast.height - FLAG_HEIGHT / 2, 0);
+  flagMesh.userData.isFlag = true;
+  flagMesh.userData.originalPositions = new Float32Array(pos.array);
   flagGroup.add(flagMesh);
 
   return flagGroup;
 }
 
 // ── Railings ──
-function buildRailings(scale) {
+function buildRailings({ length, width }) {
   const railGroup = new THREE.Group();
   railGroup.name = 'railings';
-
-  const length = 4 * scale + 2;
-  const width = 1.2 * scale + 0.6;
 
   const postGeo = new THREE.CylinderGeometry(0.015, 0.015, 0.25, 4);
   const railGeo = new THREE.CylinderGeometry(0.008, 0.008, length * 0.7, 4);
   railGeo.rotateZ(Math.PI / 2);
 
-  // Railing posts along both sides
   const postCount = Math.floor(length * 1.5);
   for (let i = 0; i < postCount; i++) {
-    const t = (i + 0.5) / postCount;
-    const xPos = length * (t - 0.5) * 0.7;
-
-    [-1, 1].forEach(side => {
-      const zPos = width * 0.38 * side;
+    const xPos = length * ((i + 0.5) / postCount - 0.5) * 0.7;
+    for (const side of [-1, 1]) {
       const post = new THREE.Mesh(postGeo, MATERIALS.railing);
-      post.position.set(xPos, 0.18, zPos);
+      post.position.set(xPos, 0.18, width * 0.38 * side);
       railGroup.add(post);
-    });
+    }
   }
 
-  // Horizontal rails
-  [-1, 1].forEach(side => {
-    const zPos = width * 0.38 * side;
+  for (const side of [-1, 1]) {
     const rail = new THREE.Mesh(railGeo, MATERIALS.railing);
-    rail.position.set(0, 0.28, zPos);
+    rail.position.set(0, 0.28, width * 0.38 * side);
     railGroup.add(rail);
-  });
+  }
 
   return railGroup;
 }
 
-// ── Fleet (Companion Boats) ──
-function buildFleet(primaryScale, count) {
+// ── Fleet (companion boats) ──
+function buildFleet(primaryDims, count) {
   const fleetGroup = new THREE.Group();
   fleetGroup.name = 'fleet';
-
   if (count <= 0) return fleetGroup;
 
-  // Simplified geometry for companion boats
   const length = 1.8;
   const width = 0.6;
-  
-  // Hull body using simple lathed shape
+
   const hullPoints = [];
   for (let i = 0; i <= 8; i++) {
     const t = i / 8;
-    const x = t * length - length / 2;
-    const y = (1 - Math.pow(Math.abs(2 * t - 1), 2.5)) * width;
-    hullPoints.push(new THREE.Vector2(y, x));
+    hullPoints.push(new THREE.Vector2((1 - Math.pow(Math.abs(2 * t - 1), 2.5)) * width, t * length - length / 2));
   }
-  const simpleHullGeo = new THREE.LatheGeometry(hullPoints, 12, 0, Math.PI);
-  simpleHullGeo.rotateX(Math.PI / 2);
-  simpleHullGeo.rotateZ(Math.PI / 2);
-  simpleHullGeo.scale(1, 0.5, 1);
+  const hullGeo = new THREE.LatheGeometry(hullPoints, 12, 0, Math.PI);
+  hullGeo.rotateX(Math.PI / 2);
+  hullGeo.rotateZ(Math.PI / 2);
+  hullGeo.scale(1, 0.5, 1);
 
-  const simpleSailGeo = new THREE.PlaneGeometry(1.0, 1.5, 4, 2);
-  const sailPos = simpleSailGeo.attributes.position;
-  for (let v = 0; v < sailPos.count; v++) {
-    const sx = sailPos.getX(v);
-    const sy = sailPos.getY(v);
-    const belly = (1 - Math.pow(sx / 0.5, 2)) * (1 - Math.pow(sy / 0.75, 2)) * 0.15;
-    sailPos.setZ(v, belly);
-  }
-  simpleSailGeo.computeVertexNormals();
-  simpleSailGeo.translate(0, 0.75, 0.05);
+  const mastGeo = new THREE.CylinderGeometry(0.02, 0.03, 1.8);
 
   for (let i = 0; i < count; i++) {
     const boat = new THREE.Group();
-    
-    // Hull
-    const hull = new THREE.Mesh(simpleHullGeo, MATERIALS.hullDark);
+
+    const hull = new THREE.Mesh(hullGeo, MATERIALS.hullDark);
     hull.position.y = -0.2;
     boat.add(hull);
 
-    // Mast
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.03, 1.8), MATERIALS.mast);
+    const mast = new THREE.Mesh(mastGeo, MATERIALS.mast);
     mast.position.y = 0.9;
     boat.add(mast);
 
-    // Sail
-    const sail = new THREE.Mesh(simpleSailGeo, MATERIALS.sail);
+    // Each fleet sail owns its geometry: it is animated per-boat
+    const sailGeo = createBellySailGeometry(1.0, 1.5, 4, 2);
+    sailGeo.translate(0, 0.75, 0.05);
+    const sail = new THREE.Mesh(sailGeo, MATERIALS.sail);
     sail.position.y = 0.2;
-    sail.userData.bellySail = true; // For animation
+    sail.userData.bellySail = true;
+    sail.userData.originalPositions = new Float32Array(sailGeo.attributes.position.array);
     boat.add(sail);
+    boat.userData.sail = sail;
 
-    // Position them in a V-formation behind the main boat
+    // V-formation behind the main boat
     const row = Math.floor(i / 2) + 1;
-    const side = (i % 2 === 0) ? -1 : 1;
-    
-    // offset behind and to the sides
-    const primaryLen = 4 * primaryScale + 2;
-    const xPos = -(primaryLen / 2) - (row * 2.5);
-    const zPos = side * (row * 1.5 + 1.0);
-    
-    boat.position.set(xPos, 0, zPos);
+    const side = i % 2 === 0 ? -1 : 1;
+    boat.position.set(-(primaryDims.length / 2) - row * 2.5, 0, side * (row * 1.5 + 1.0));
     fleetGroup.add(boat);
   }
 
