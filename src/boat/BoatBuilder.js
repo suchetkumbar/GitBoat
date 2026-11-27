@@ -15,6 +15,8 @@ const LANTERN_LIGHT_DISTANCE = 3;
 const MATERIALS = {
   hull: new THREE.MeshStandardMaterial({ color: 0x3a2518, roughness: 0.85, metalness: 0.05 }),
   hullDark: new THREE.MeshStandardMaterial({ color: 0x2a1a10, roughness: 0.9, metalness: 0.02 }),
+  // Fleet hulls are open half-shells with no deck: render both sides so they don't vanish from above
+  fleetHull: new THREE.MeshStandardMaterial({ color: 0x2a1a10, roughness: 0.9, metalness: 0.02, side: THREE.DoubleSide }),
   deck: new THREE.MeshStandardMaterial({ color: 0x6b4226, roughness: 0.75, metalness: 0.0 }),
   mast: new THREE.MeshStandardMaterial({ color: 0x4a3020, roughness: 0.8, metalness: 0.05 }),
   sail: new THREE.MeshStandardMaterial({
@@ -496,7 +498,7 @@ function buildFleet(primaryDims, count) {
   for (let i = 0; i < count; i++) {
     const boat = new THREE.Group();
 
-    const hull = new THREE.Mesh(hullGeo, MATERIALS.hullDark);
+    const hull = new THREE.Mesh(hullGeo, MATERIALS.fleetHull);
     hull.position.y = -0.2;
     boat.add(hull);
 

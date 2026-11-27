@@ -38,6 +38,14 @@ npm run lint      # ESLint
 npm run build     # production build in dist/
 ```
 
+## Deployment
+
+Every push to `main` runs `.github/workflows/ci.yml`: lint → tests → build, then deploys `dist/` to GitHub Pages at **https://suchetkumbar.github.io/GitBoat/**. Pull requests run the checks but don't deploy.
+
+One-time setup: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+
+The build uses relative asset paths (`base: './'`), so it works under the Pages subpath without hardcoding the repo name.
+
 ## Rate limits
 
 Unauthenticated requests are limited to about 60 per hour per IP (one search uses 3–7). If you hit the limit, open **"Hitting rate limits? Add a GitHub token"** on the landing page and paste a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) with **no permissions** (public data only). The token is stored only in your browser's `localStorage` and sent only to `api.github.com`.

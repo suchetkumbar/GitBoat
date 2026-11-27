@@ -193,6 +193,7 @@ body {
   color: var(--mist-grey);
   transition: color var(--duration-fast);
   pointer-events: none;
+  z-index: 1; /* sits above the input's background (it precedes the input in the DOM) */
 }
 
 .search-input {
@@ -226,7 +227,7 @@ body {
   animation: rippleFocus 0.6s ease-out;
 }
 
-.search-input:focus~.search-icon,
+.search-input-wrapper:focus-within .search-icon,
 .search-input-wrapper:hover .search-icon {
   color: var(--glow-cyan);
 }
@@ -760,8 +761,28 @@ body {
 }
 
 @media (max-width: 480px) {
+  /* 3 compact columns: all six stats fit in the bottom sheet without scrolling */
   .stats-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(3, 1fr);
+    gap: var(--space-xs);
+  }
+
+  .stat-item {
+    padding: var(--space-sm);
+  }
+
+  .stat-value {
+    font-size: 1.05rem;
+  }
+
+  .stat-label {
+    font-size: 0.6rem;
+    letter-spacing: 0.04em;
+  }
+
+  .profile-card {
+    padding: var(--space-lg);
+    gap: var(--space-md);
   }
 
   .landing-content {

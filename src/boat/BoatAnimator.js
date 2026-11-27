@@ -171,7 +171,9 @@ export function createWake(scene) {
   return {
     mesh: points,
     update(boat, time) {
-      const dt = lastTime === null ? 0 : Math.min(time - lastTime, 0.1);
+      // Cap dt so a resumed background tab doesn't dump a burst of particles,
+      // but keep it high enough that slow (<10 fps) devices still age the wake in real time
+      const dt = lastTime === null ? 0 : Math.min(time - lastTime, 0.25);
       lastTime = time;
 
       // Emit from the stern in world space
